@@ -20,16 +20,19 @@ const APP_URL = 'https://jhreformed-dev.github.io/shepherding/';
 const ONESIGNAL_APP_ID = '48e13bf3-0797-4a4b-8de8-85ce0fc05e47';
 const CONTACT_DAYS = 14;
 const DEFAULT_VISIT_DAYS = 60;
+const CARE_DAYS = 3;
+const API_VERSION = 2;
 const MORNING_LIST_AT = '07:15'; // Central time
 const ID_RE = /^[A-Za-z0-9_-]{4,40}$/;
 
 const TABLES = {
-  Households: ['id', 'name', 'address', 'phone', 'area', 'visitEveryDays', 'lastContacted', 'lastVisited', 'anniversary', 'notes'],
+  Households: ['id', 'name', 'address', 'phone', 'area', 'visitEveryDays', 'lastContacted', 'lastVisited', 'anniversary', 'notes', 'care', 'careSince', 'status', 'firstVisit', 'prayedOn'],
   People: ['id', 'householdId', 'name', 'role', 'birthday'],
   Items: ['id', 'householdId', 'text', 'date'],
   Visits: ['id', 'householdId', 'date', 'time', 'minutes', 'status', 'notes', 'eventId', 'reminded'],
   Followups: ['id', 'householdId', 'visitId', 'text', 'due', 'done'],
-  Log: ['id', 'householdId', 'date', 'kind', 'note']
+  Log: ['id', 'householdId', 'date', 'kind', 'note'],
+  Attendance: ['id', 'date', 'householdId']
 };
 
 /* ---------------- Menu and setup ---------------- */
@@ -46,8 +49,7 @@ function onOpen() {
 function setup() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   Object.keys(TABLES).forEach(name => {
-    let sh = ss.getSheetByName(name);
-    if (!sh) sh = ss.insertSheet(name);
+    const sh = sheet_(name);
     const cols = TABLES[name];
     sh.getRange(1, 1, sh.getMaxRows(), cols.length).setNumberFormat('@');
     sh.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
@@ -68,7 +70,8 @@ function setup() {
   const now = new Date();
   if (Utilities.formatDate(now, TZ, 'HH:mm') >= MORNING_LIST_AT) props.setProperty('DIGEST_SENT', Utilities.formatDate(now, TZ, 'yyyy-MM-dd'));
 
-  ui_('Set up. Next, in the script editor: Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone. Then come back and choose Shepherding > Connect the app.');
+  if (props.getProperty('WEB_APP_URL')) ui_('Set up again. Your list, connection code and OneSignal key are unchanged. If you changed the code, deploy it: Deploy > Manage deployments > pencil icon > Version: New version > Deploy.');
+  else ui_('Set up. Next, in the script editor: Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone. Then come back and choose Shepherding > Connect the app.');
 }
 
 function connectApp() {
@@ -136,6 +139,8 @@ function doPost(e) {
       case 'upsert': return json_({ ok: true, row: upsert_(req.table, req.row) });
       case 'batch': return json_({ ok: true, rows: (Array.isArray(req.ops) ? req.ops : []).slice(0, 40).map(op => upsert_(op.table, op.row)) });
       case 'remove': remove_(req.table, req.id); return json_({ ok: true });
+      case 'setAttendance': return json_({ ok: true, rows: setAttendance_(req) });
+      case 'setFamilyOfWeek': return json_({ ok: true, households: setFamilyOfWeek_(req) });
       case 'logContact': return json_({ ok: true, household: logContact_(req) });
       case 'completeVisit': return json_(Object.assign({ ok: true }, completeVisit_(req)));
       case 'testPush': return json_(sendPush_('Shepherding', 'Notifications are working. Your morning list will come here.', '#today'));
@@ -149,9 +154,15 @@ function doPost(e) {
 }
 
 function loadAll_() {
+  const now = new Date();
+  familyOfWeek_(weekKey_(now));
   const out = {};
   Object.keys(TABLES).forEach(t => { out[t] = readTable_(t); });
   out.Log = out.Log.slice(-500);
+  const cutoff = addDays_(Utilities.formatDate(now, TZ, 'yyyy-MM-dd'), -190);
+  out.Attendance = out.Attendance.filter(a => a.date >= cutoff);
+  out.weekOf = weekKey_(now);
+  out.v = API_VERSION;
   out.pushAlias = PropertiesService.getScriptProperties().getProperty('PUSH_ALIAS') || '';
   return out;
 }
@@ -183,7 +194,7 @@ function remove_(table, id) {
   if (!found) return;
   if (table === 'Visits' && found.obj.status === 'planned' && found.obj.eventId) deleteEvent_(found.obj.eventId);
   if (table === 'Households') {
-    ['People', 'Items', 'Followups', 'Log'].forEach(t => readTable_(t).filter(r => r.householdId === id).forEach(r => removeRowById_(t, r.id)));
+    ['People', 'Items', 'Followups', 'Log', 'Attendance'].forEach(t => readTable_(t).filter(r => r.householdId === id).forEach(r => removeRowById_(t, r.id)));
     readTable_('Visits').filter(r => r.householdId === id).forEach(r => {
       if (r.eventId && r.status === 'planned') deleteEvent_(r.eventId);
       removeRowById_('Visits', r.id);
@@ -235,6 +246,46 @@ function completeVisit_(req) {
   return { visit, household, followups };
 }
 
+/** Replaces the attendance for one Sunday with the households checked. */
+function setAttendance_(req) {
+  if (!validYmd_(req.date)) throw new Error('Choose a date.');
+  const ids = {};
+  readTable_('Households').forEach(h => { ids[h.id] = true; });
+  const present = (Array.isArray(req.householdIds) ? req.householdIds : []).filter((id, i, a) => ids[id] && a.indexOf(id) === i);
+  const keep = readTable_('Attendance').filter(a => a.date !== req.date);
+  const rows = present.map(id => ({ id: newId_(), date: req.date, householdId: id }));
+  replaceTable_('Attendance', keep.concat(rows));
+  return rows;
+}
+
+/** The household prayed for on the coming Lord's Day. Assigns the next in rotation if none yet. */
+function familyOfWeek_(week) {
+  const H = readTable_('Households').filter(h => h.status !== 'visitor');
+  if (!H.length) return null;
+  const cur = H.filter(h => h.prayedOn === week).sort((a, b) => a.name.localeCompare(b.name))[0];
+  if (cur) return cur;
+  const next = H.slice().sort((a, b) => (a.prayedOn || '').localeCompare(b.prayedOn || '') || a.name.localeCompare(b.name))[0];
+  const upd = Object.assign({}, next, { prayedOn: week });
+  writeRow_('Households', upd);
+  return upd;
+}
+
+/** Puts a different household in this week's place. The one replaced comes up next week. */
+function setFamilyOfWeek_(req) {
+  const week = validYmd_(req.week) ? req.week : weekKey_(new Date());
+  const H = readTable_('Households');
+  const target = H.filter(h => h.id === req.householdId)[0];
+  if (!target) throw new Error('That household is not in the list.');
+  const changed = [];
+  H.forEach(h => {
+    if (h.id !== target.id && h.prayedOn === week) { const u = Object.assign({}, h, { prayedOn: '' }); writeRow_('Households', u); changed.push(u); }
+  });
+  const t = Object.assign({}, target, { prayedOn: week });
+  writeRow_('Households', t);
+  changed.push(t);
+  return changed;
+}
+
 /* ---------------- Calendar (Church calendar only) ---------------- */
 
 function syncVisitEvent_(visit) {
@@ -277,6 +328,12 @@ function deleteEvent_(id) {
 
 /** Runs every 5 minutes: visit reminders, and the morning list once a day at 7:15 AM. */
 function tick() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return;
+  try { tickInner_(); } finally { lock.releaseLock(); }
+}
+
+function tickInner_() {
   visitReminders();
   const now = new Date();
   const today = Utilities.formatDate(now, TZ, 'yyyy-MM-dd');
@@ -332,6 +389,13 @@ function buildDigest_(nowDate) {
     .sort((a, b) => a.due.localeCompare(b.due))
     .forEach(f => out.push('Follow up with ' + fam(byId[f.householdId]) + ': ' + f.text + (f.due < today ? ' (due ' + shortDate_(f.due) + ')' : '')));
 
+  // In care: every few days until the flag is cleared. The reason stays in the app, not the notification.
+  H.filter(h => h.care).forEach(h => {
+    const last = [h.lastContacted, h.careSince].filter(validYmd_).sort().pop();
+    if (last && t - dayNum_(last) < CARE_DAYS) return;
+    out.push('Check on ' + fam(h) + (validYmd_(h.lastContacted) ? '. Last talked ' + span_(t - dayNum_(h.lastContacted)).toLowerCase() + ' ago.' : '.'));
+  });
+
   // Dates coming up
   const soon = [];
   const reach = monday ? 7 : 2;
@@ -359,32 +423,46 @@ function buildDigest_(nowDate) {
   const planned = {};
   V.forEach(v => { if (v.status === 'planned' && v.date >= today) planned[v.householdId] = true; });
   const every = h => Number(h.visitEveryDays) || DEFAULT_VISIT_DAYS;
+  const regular = h => h.status !== 'visitor';
 
   if (!monday) {
     // One nudge on the day someone crosses a line. The Monday report carries the full lists.
     H.forEach(h => {
       if (validYmd_(h.lastContacted) && t - dayNum_(h.lastContacted) === CONTACT_DAYS) out.push('Two weeks since you talked with ' + fam(h) + '.');
-      if (validYmd_(h.lastVisited) && !planned[h.id] && t - dayNum_(h.lastVisited) === every(h)) out.push(cap_(fam(h)) + ' ' + verb_(fam(h)) + ' due a visit.');
+      if (regular(h) && validYmd_(h.lastVisited) && !planned[h.id] && t - dayNum_(h.lastVisited) === every(h)) out.push(cap_(fam(h)) + ' ' + verb_(fam(h)) + ' due a visit.');
     });
     return { monday, items: out };
   }
 
   // Monday: the week ahead and the lists
+  const fow = familyOfWeek_(weekKey_(nowDate));
+  if (fow) out.unshift('Family of the week: ' + fam(fow) + '.');
   V.filter(v => v.status === 'planned' && byId[v.householdId] && validYmd_(v.date) && dayNum_(v.date) - t > 0 && dayNum_(v.date) - t < 7)
     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))
     .forEach(v => out.push('Visit ' + fam(byId[v.householdId]) + ' ' + when_(dayNum_(v.date) - t, today) + (v.time ? ' at ' + clock_(v.time) : '') + '.'));
   F.filter(f => f.done !== 'yes' && validYmd_(f.due) && dayNum_(f.due) - t > 0 && dayNum_(f.due) - t < 7 && byId[f.householdId])
     .sort((a, b) => a.due.localeCompare(b.due))
     .forEach(f => out.push('Follow up with ' + fam(byId[f.householdId]) + ' by ' + when_(dayNum_(f.due) - t, today) + ': ' + f.text));
+  const A = readTable_('Attendance');
+  const yesterday = addDays_(today, -1);
+  if (!A.some(a => a.date === yesterday)) out.push('Take attendance for yesterday.');
+  const dates = A.map(a => a.date).filter((d, i, arr) => arr.indexOf(d) === i).sort().reverse();
+  if (dates.length >= 2) {
+    H.filter(regular).forEach(h => {
+      let n = 0;
+      for (let i = 0; i < dates.length; i++) { if (A.some(a => a.date === dates[i] && a.householdId === h.id)) break; n++; }
+      if (n >= 2) out.push(cap_(fam(h)) + ' missed the last ' + n + ' Sundays.');
+    });
+  }
   H.filter(h => validYmd_(h.lastContacted) && t - dayNum_(h.lastContacted) >= CONTACT_DAYS)
     .sort((a, b) => a.lastContacted.localeCompare(b.lastContacted))
     .forEach(h => out.push(span_(t - dayNum_(h.lastContacted)) + ' since you talked with ' + fam(h) + '.'));
-  H.filter(h => validYmd_(h.lastVisited) && !planned[h.id] && t - dayNum_(h.lastVisited) >= every(h) - 6)
+  H.filter(h => regular(h) && validYmd_(h.lastVisited) && !planned[h.id] && t - dayNum_(h.lastVisited) >= every(h) - 6)
     .sort((a, b) => a.lastVisited.localeCompare(b.lastVisited))
     .forEach(h => out.push(cap_(fam(h)) + ' ' + verb_(fam(h)) + ' due a visit. The last was ' + span_(t - dayNum_(h.lastVisited)).toLowerCase() + ' ago.'));
-  H.filter(h => !validYmd_(h.lastVisited) && validYmd_(h.lastContacted) && !planned[h.id])
+  H.filter(h => regular(h) && !validYmd_(h.lastVisited) && validYmd_(h.lastContacted) && !planned[h.id])
     .forEach(h => out.push('No visit logged yet for ' + fam(h) + '.'));
-  const unlogged = H.filter(h => !validYmd_(h.lastContacted)).map(h => h.name);
+  const unlogged = H.filter(h => regular(h) && !validYmd_(h.lastContacted)).map(h => h.name).sort();
   if (unlogged.length) out.push('Not yet logged: ' + unlogged.join(', ') + '.');
   return { monday, items: out };
 }
@@ -421,9 +499,25 @@ function sendPush_(heading, body, hash) {
 /* ---------------- Sheet helpers ---------------- */
 
 function sheet_(name) {
-  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
-  if (!sh) throw new Error('The ' + name + ' tab is missing. Run Shepherding > Set up.');
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const cols = TABLES[name];
+  let sh = ss.getSheetByName(name);
+  if (!sh) {
+    if (!cols) throw new Error('The ' + name + ' tab is missing.');
+    sh = ss.insertSheet(name);
+    sh.getRange(1, 1, 1, cols.length).setNumberFormat('@').setValues([cols]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  if (cols && sh.getMaxColumns() < cols.length) sh.insertColumnsAfter(sh.getMaxColumns(), cols.length - sh.getMaxColumns());
   return sh;
+}
+
+function replaceTable_(name, rows) {
+  const cols = TABLES[name], sh = sheet_(name), last = sh.getLastRow();
+  if (last >= 2) sh.getRange(2, 1, last - 1, cols.length).clearContent();
+  if (!rows.length) return;
+  if (rows.length + 1 > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), rows.length + 1 - sh.getMaxRows() + 50);
+  sh.getRange(2, 1, rows.length, cols.length).setNumberFormat('@').setValues(rows.map(r => cols.map(c => r[c] == null ? '' : String(r[c]))));
 }
 
 function readTable_(name) {
@@ -481,6 +575,12 @@ function safeEqual_(a, b) { if (a.length !== b.length) return false; let x = 0; 
 function validYmd_(s) { return /^\d{4}-\d{2}-\d{2}$/.test(s || ''); }
 function validMd_(s) { return /^\d{2}-\d{2}$/.test(s || ''); }
 function today_() { return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'); }
+function addDays_(ymd, n) { return new Date((dayNum_(ymd) + n) * 86400000).toISOString().slice(0, 10); }
+/** The coming Lord's Day (today, if today is Sunday). */
+function weekKey_(d) {
+  const today = Utilities.formatDate(d, TZ, 'yyyy-MM-dd');
+  return addDays_(today, (7 - Number(Utilities.formatDate(d, TZ, 'u'))) % 7);
+}
 function dayNum_(ymd) { const p = ymd.split('-').map(Number); return Math.round(Date.UTC(p[0], p[1] - 1, p[2]) / 86400000); }
 function untilMd_(md, t) {
   const y = new Date(t * 86400000).getUTCFullYear(), m = Number(md.slice(0, 2)), d = Number(md.slice(3));

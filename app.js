@@ -20,7 +20,7 @@
   const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   const TITLES = { today: "Today", visits: "Visits", people: "People", areas: "Areas", settings: "Settings" };
-  const blank = () => ({ Households: [], People: [], Items: [], Visits: [], Followups: [], Log: [], pushAlias: "" });
+  const blank = () => ({ Households: [], People: [], Items: [], Visits: [], Followups: [], Log: [], Attendance: [], pushAlias: "", v: 0 });
 
   const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -100,10 +100,31 @@
   const every = h => Number(h.visitEveryDays) || DEFAULT_VISIT_DAYS;
   const everyLabel = h => (EVERY.find(e => e[0] === every(h)) || [0, `Every ${every(h)} days`])[1].toLowerCase();
   const sortedH = () => D.Households.slice().sort((a, b) => a.name.localeCompare(b.name));
+  const isVisitor = h => !!h && h.status === "visitor";
+  const regulars = () => sortedH().filter(h => !isVisitor(h));
+  const visitors = () => sortedH().filter(isVisitor);
+  const v2 = () => Number(D.v) >= 2; // the Sheet script has attendance, care, visitors, family of the week
+  const addDays = (ymd, n) => dateOf(dn(ymd) + n).toISOString().slice(0, 10);
+  const lastSunday = () => addDays(today(), -new Date().getDay());
+  const weekOf = () => addDays(today(), (7 - new Date().getDay()) % 7);
+  const familyOfWeek = () => regulars().find(h => h.prayedOn === weekOf());
+  const attDates = () => Array.from(new Set(D.Attendance.map(a => a.date))).sort().reverse();
+  const presentOn = (hid, date) => D.Attendance.some(a => a.householdId === hid && a.date === date);
+  const missedRun = hid => { let n = 0; for (const d of attDates()) { if (presentOn(hid, d)) break; n++; } return n; };
+  const attLine = hid => {
+    const ds = attDates().slice(0, 4);
+    if (!ds.length) return "";
+    const c = ds.filter(d => presentOn(hid, d)).length;
+    return `At church ${c} of the last ${ds.length} Sunday${ds.length === 1 ? "" : "s"}.`;
+  };
+  const CARE = ["In the hospital", "Surgery", "New baby", "Grieving", "Illness", "Hard season"];
+  const CARE_DAYS = 3;
+  const careDue = h => { const last = [h.lastContacted, h.careSince].filter(isYmd).sort().pop(); return !last || since(last) >= CARE_DAYS; };
+  const talkedBtn = h => `<button class="btn small ghost" type="button" data-act="talked" data-id="${esc(h.id)}">Talked today</button>`;
   const plannedFor = id => D.Visits.filter(v => v.householdId === id && v.status === "planned" && v.date >= today())
     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))[0];
   const visitDue = h => {
-    if (plannedFor(h.id)) return false;
+    if (isVisitor(h) || plannedFor(h.id)) return false;
     const s = since(h.lastVisited);
     return s === null ? isYmd(h.lastContacted) : s >= every(h);
   };
@@ -279,6 +300,11 @@
   const vToday = () => {
     const t = today(), T = dn(t);
     let html = installCard();
+    if (conn && loadedAt && !v2()) html += `<div class="card"><p class="n">One step left</p><p class="a">Update the script in your Shepherding Sheet to turn on attendance, family of the week, care and visitors.</p></div>`;
+    const ls = lastSunday();
+    if (v2() && new Date().getDay() <= 3 && D.Households.length && !D.Attendance.some(a => a.date === ls)) {
+      html += `<div class="card"><p class="n">Take attendance</p><p class="a">For ${esc(longDate(ls))}.</p><div class="row"><button class="btn small" type="button" data-act="attend">Take attendance</button></div></div>`;
+    }
 
     const visitsToday = D.Visits.filter(v => v.status === "planned" && v.date === t && hh(v.householdId)).sort((a, b) => (a.time || "").localeCompare(b.time || ""));
     const fus = D.Followups.filter(f => f.done !== "yes" && isYmd(f.due) && f.due <= t && hh(f.householdId)).sort((a, b) => a.due.localeCompare(b.due));
@@ -290,6 +316,14 @@
     html += fus.map(fuLine).join("");
     html += todayDates.map(x => lineBtn(x.html, x.hid)).join("");
 
+    const care = sortedH().filter(h => h.care);
+    if (care.length) {
+      html += `<h2 class="sh">In care</h2>` + care.map(h => {
+        const checked = isYmd(h.lastContacted) && h.lastContacted >= (h.careSince || "");
+        return lineBtn(`<b>${esc(Fam(h))}</b> <span class="muted">· ${esc(h.care.toLowerCase())}</span> <span class="${careDue(h) ? "when" : "muted"}">· ${checked ? "talked " + esc(ago(h.lastContacted)) : "not checked on yet"}</span>`, h.id, talkedBtn(h));
+      }).join("");
+    }
+
     const soon = dts.filter(x => x.n > 0 && x.n < 14).map(x => ({ n: x.n, hid: x.hid, html: x.html }));
     D.Visits.filter(v => v.status === "planned" && isYmd(v.date) && hh(v.householdId)).forEach(v => {
       const n = dn(v.date) - T;
@@ -300,10 +334,20 @@
       html += `<h2 class="sh">Coming up</h2>` + soon.map(x => lineBtn(`<b>${esc(whenIn(x.n))}:</b> ${x.html}`, x.hid)).join("");
     }
 
+    const fw = familyOfWeek();
+    if (v2() && fw) {
+      html += `<h2 class="sh">Family of the week</h2>` + lineBtn(`<b>${esc(Fam(fw))}</b> <span class="muted">· for the Lord’s Day, ${esc(shortDate(weekOf()))}</span>`, fw.id,
+        `<button class="btn small ghost" type="button" data-act="fow">Change</button>`);
+    }
+
+    if (attDates().length >= 2) {
+      const missed = regulars().map(h => ({ h, n: missedRun(h.id) })).filter(x => x.n >= 2);
+      if (missed.length) html += `<h2 class="sh">Missed Sundays</h2>` + missed.map(({ h, n }) => lineBtn(`<b>${esc(Fam(h))}</b> <span class="when">· missed the last ${n} Sundays</span>`, h.id, talkedBtn(h))).join("");
+    }
+
     const reach = D.Households.filter(h => since(h.lastContacted) >= CONTACT_DAYS).sort((a, b) => a.lastContacted.localeCompare(b.lastContacted));
     if (reach.length) {
-      html += `<h2 class="sh">Reach out</h2>` + reach.map(h => lineBtn(`<b>${esc(Fam(h))}</b> <span class="muted">· talked ${esc(span(since(h.lastContacted)))} ago</span>`, h.id,
-        `<button class="btn small ghost" type="button" data-act="talked" data-id="${esc(h.id)}">Talked today</button>`)).join("");
+      html += `<h2 class="sh">Reach out</h2>` + reach.map(h => lineBtn(`<b>${esc(Fam(h))}</b> <span class="muted">· talked ${esc(span(since(h.lastContacted)))} ago</span>`, h.id, talkedBtn(h))).join("");
     }
 
     const due = D.Households.filter(visitDue).sort((a, b) => (a.lastVisited || "").localeCompare(b.lastVisited || ""));
@@ -312,7 +356,7 @@
         `<button class="btn small ghost" type="button" data-act="sched" data-hid="${esc(h.id)}">Schedule</button>`)).join("");
     }
 
-    const unlogged = sortedH().filter(h => !isYmd(h.lastContacted));
+    const unlogged = regulars().filter(h => !isYmd(h.lastContacted));
     if (unlogged.length) {
       html += `<h2 class="sh">Not yet logged</h2><p class="hint">Tap a household to log when you last talked or visited.</p><div class="chips">` +
         unlogged.map(h => `<button class="chip" type="button" data-act="hh" data-id="${esc(h.id)}">${esc(h.name)}</button>`).join("") + `</div>`;
@@ -333,7 +377,7 @@
     const fus = D.Followups.filter(f => f.done !== "yes" && hh(f.householdId)).sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999"));
     if (fus.length) html += `<h2 class="sh">Follow-ups</h2>` + fus.map(fuLine).join("");
 
-    const rot = D.Households.map(h => {
+    const rot = regulars().map(h => {
       const s = since(h.lastVisited);
       return { h, s, r: s === null ? Infinity : s / every(h), next: plannedFor(h.id) };
     }).sort((a, b) => (b.r - a.r) || a.h.name.localeCompare(b.h.name));
@@ -356,17 +400,22 @@
     return html;
   };
 
+  const hhButton = h => {
+    const ppl = peopleOf(h.id);
+    const vis = isVisitor(h);
+    const late = !vis && (since(h.lastContacted) >= CONTACT_DAYS || visitDue(h));
+    const line = vis ? `Visitor${isYmd(h.firstVisit) ? " since " + shortDate(h.firstVisit) : ""}. ${lastLine(h)}` : lastLine(h);
+    return `<button class="hh" type="button" data-act="hh" data-id="${esc(h.id)}"><span class="n">${esc(h.name)}${h.care ? ` <small class="when">· ${esc(h.care.toLowerCase())}</small>` : ""}</span>${ppl.length ? `<span class="m">${esc(names(ppl))}</span>` : ""}<span class="s ${late ? "when" : "muted"}">${esc(line)}</span></button>`;
+  };
   const peopleList = () => {
     const q = search.trim().toLowerCase();
-    const list = sortedH().filter(h => !q || h.name.toLowerCase().includes(q) || peopleOf(h.id).some(p => p.name.toLowerCase().includes(q)));
-    if (!list.length) return `<p class="clear">${q ? "No one by that name." : "No households yet."}</p>`;
-    return list.map(h => {
-      const ppl = peopleOf(h.id);
-      const late = since(h.lastContacted) >= CONTACT_DAYS || visitDue(h);
-      return `<button class="hh" type="button" data-act="hh" data-id="${esc(h.id)}"><span class="n">${esc(h.name)}</span>${ppl.length ? `<span class="m">${esc(names(ppl))}</span>` : ""}<span class="s ${late ? "when" : "muted"}">${esc(lastLine(h))}</span></button>`;
-    }).join("");
+    const match = h => !q || h.name.toLowerCase().includes(q) || peopleOf(h.id).some(p => p.name.toLowerCase().includes(q));
+    const regs = regulars().filter(match), vis = visitors().filter(match);
+    if (!regs.length && !vis.length) return `<p class="clear">${q ? "No one by that name." : "No households yet."}</p>`;
+    return regs.map(hhButton).join("") + (vis.length ? `<h2 class="sh">Visitors</h2>` + vis.map(hhButton).join("") : "");
   };
   const vPeople = () => `
+    ${v2() ? `<div class="quick" style="margin-top:12px"><button class="btn" type="button" data-act="attend">Take attendance</button><button class="btn ghost" type="button" data-act="addvisitor">Add a visitor</button></div>` : ""}
     <label class="fld" style="margin-top:12px"><span class="sr">Search</span><input type="text" id="q" placeholder="Search by name" value="${esc(search)}" autocomplete="off" autocapitalize="words"></label>
     <div id="plist">${peopleList()}</div>
     <div class="addrow"><input type="text" id="newh" placeholder="New household: last name" autocomplete="off" autocapitalize="words"><button class="btn" type="button" data-act="addh">Add</button></div>`;
@@ -430,13 +479,15 @@
     const tel = (h.phone || "").replace(/[^\d+]/g, "");
     return `
     <div class="ph"><h2>${esc(h.name)}<span class="who">${ppl.length ? esc(names(ppl)) : "No one listed yet"}</span></h2>${X}</div>
-    <p class="hint">${esc(lastLine(h))}${next ? ` Visit scheduled ${esc(longDate(next.date))}${next.time ? " at " + esc(clock(next.time)) : ""}.` : ""}</p>
+    <p class="hint">${esc(lastLine(h))}${next ? ` Visit scheduled ${esc(longDate(next.date))}${next.time ? " at " + esc(clock(next.time)) : ""}.` : ""}${attLine(h.id) ? " " + esc(attLine(h.id)) : ""}</p>
+    ${h.care ? `<p class="flag"><b>In care:</b> ${esc(h.care)}${isYmd(h.careSince) ? ", since " + esc(shortDate(h.careSince)) : ""}. You’ll be reminded to check on them every few days. <button class="link" type="button" data-act="clearcare" data-id="${esc(h.id)}">Clear</button></p>` : ""}
+    ${isVisitor(h) ? `<p class="flag"><b>Visitor.</b>${isYmd(h.firstVisit) ? " First Sunday " + esc(longDate(h.firstVisit)) + "." : ""} <button class="link" type="button" data-act="makeregular" data-id="${esc(h.id)}">They’ve stayed: make them a regular household</button></p>` : ""}
     <div class="quick">
       <button class="btn" type="button" data-act="talked" data-id="${esc(h.id)}">Talked today</button>
       <button class="btn" type="button" data-act="logvisit" data-id="${esc(h.id)}">Log a visit</button>
-      ${next ? `<button class="btn ghost" type="button" data-act="sched" data-id="${esc(next.id)}">Change visit</button>` : `<button class="btn ghost" type="button" data-act="sched" data-hid="${esc(h.id)}">Schedule a visit</button>`}
-      ${tel ? `<a class="btn ghost" href="tel:${esc(tel)}">Call</a>` : h.address ? `<a class="btn ghost" href="${esc(mapUrl([h.address]))}" target="_blank" rel="noopener">Directions</a>` : ""}
+      ${next ? `<button class="btn ghost span2" type="button" data-act="sched" data-id="${esc(next.id)}">Change visit</button>` : `<button class="btn ghost span2" type="button" data-act="sched" data-hid="${esc(h.id)}">Schedule a visit</button>`}
     </div>
+    ${tel || h.address ? `<div class="chips">${tel ? `<a class="btn small ghost" href="tel:${esc(tel)}">Call</a><a class="btn small ghost" href="sms:${esc(tel)}">Text</a>` : ""}${h.address ? `<a class="btn small ghost" href="${esc(mapUrl([h.address]))}" target="_blank" rel="noopener">Directions</a>` : ""}</div>` : ""}
 
     <div class="grp"><h3>Follow-ups</h3>
       ${fus.map(f => `<div class="item"><p>${esc(f.text)}${f.due ? ` <small class="${f.due < t ? "when" : ""}">· ${f.due < t ? "was due" : "due"} ${esc(shortDate(f.due))}</small>` : ""}</p><button class="btn small ghost" type="button" data-act="fudone" data-id="${esc(f.id)}">Done</button></div>`).join("") || `<p class="hint">None open.</p>`}
@@ -445,6 +496,7 @@
     </div>
 
     <div class="grp"><h3>Details</h3>
+      ${v2() ? `<label class="fld"><span>Care</span><select data-f="care"><option value="">Not in care</option>${Array.from(new Set(CARE.concat(h.care ? [h.care] : []))).map(c => `<option${h.care === c ? " selected" : ""}>${esc(c)}</option>`).join("")}</select></label>` : ""}
       <label class="fld"><span>Address</span><input type="text" data-f="address" value="${esc(h.address)}" autocomplete="off"></label>
       <div class="two">
         <label class="fld"><span>Phone</span><input type="tel" data-f="phone" value="${esc(h.phone)}" autocomplete="off"></label>
@@ -547,7 +599,45 @@
       <p class="hint">Each goes on the Church calendar as a private event with its own reminder.</p>
     </div>`;
 
-  const PANELS = { hh: pHH, sched: pSched, done: pDone, trip: pTrip };
+  const pAttend = p => {
+    const date = p.date || lastSunday();
+    const present = new Set(D.Attendance.filter(a => a.date === date).map(a => a.householdId));
+    const row = h => `<label class="pick"><input type="checkbox" class="att" value="${esc(h.id)}"${present.has(h.id) ? " checked" : ""}><span><b>${esc(Fam(h))}</b>${peopleOf(h.id).length > 1 ? `<small>${esc(names(peopleOf(h.id)))}</small>` : ""}</span></label>`;
+    const vis = visitors();
+    return `
+    <div class="ph"><h2>Attendance<span class="who">${present.size ? "Already recorded. Change it below." : "Check each household that was there."}</span></h2>${X}</div>
+    <label class="fld" style="margin-top:14px"><span>Sunday</span><input type="date" data-attdate="1" value="${esc(date)}" max="${today()}"></label>
+    ${regulars().map(row).join("")}
+    ${vis.length ? `<div class="grp"><h3>Visitors</h3>${vis.map(row).join("")}</div>` : ""}
+    <p class="hint" id="att-count">${present.size} checked.</p>
+    <button class="btn wide" type="button" data-act="saveattend" style="margin-top:8px">Save attendance</button>`;
+  };
+
+  const pVisitor = () => `
+    <div class="ph"><h2>Add a visitor<span class="who">From a connect card</span></h2>${X}</div>
+    <div style="margin-top:14px">
+      <label class="fld"><span>Last name</span><input type="text" id="v-name" autocomplete="off" autocapitalize="words"></label>
+      <label class="fld"><span>First names</span><input type="text" id="v-people" placeholder="Separate with commas" autocomplete="off" autocapitalize="words"></label>
+      <div class="two">
+        <label class="fld"><span>Phone</span><input type="tel" id="v-phone" autocomplete="off"></label>
+        <label class="fld"><span>First Sunday</span><input type="date" id="v-date" value="${esc(lastSunday())}" max="${today()}"></label>
+      </div>
+      <label class="fld"><span>Address</span><input type="text" id="v-addr" autocomplete="off"></label>
+      <label class="fld"><span>How they found us</span><input type="text" id="v-how" autocomplete="off"></label>
+      <label class="fld"><span>Prayer request</span><textarea id="v-pray" rows="3"></textarea></label>
+      <p class="hint">Two follow-ups are added for you: a call to thank them for coming, due two days after their first Sunday, and a visit within three weeks.</p>
+      <button class="btn wide" type="button" data-act="savevisitor">Add visitor</button>
+    </div>`;
+
+  const pFow = () => {
+    const cur = familyOfWeek();
+    return `
+    <div class="ph"><h2>Family of the week<span class="who">For the Lord’s Day, ${esc(longDate(weekOf()).split(", ")[1])}</span></h2>${X}</div>
+    <p class="hint">Choose the household to pray for this Lord’s Day. The one you replace comes up next week.</p>
+    ${regulars().map(h => `<div class="line"><button class="tx" type="button" data-act="setfow" data-id="${esc(h.id)}"><b>${esc(Fam(h))}</b> <span class="muted">${cur && cur.id === h.id ? "· this week" : isYmd(h.prayedOn) && h.prayedOn < weekOf() ? "· last " + esc(shortDate(h.prayedOn)) : ""}</span></button></div>`).join("")}`;
+  };
+
+  const PANELS = { hh: pHH, sched: pSched, done: pDone, trip: pTrip, attend: pAttend, visitor: pVisitor, fow: pFow };
 
   const editingPanel = () => {
     const a = document.activeElement;
@@ -841,6 +931,86 @@
       toast("Disconnected. Nothing is stored on this phone now.");
     }),
     reload: () => load(),
+
+    clearcare: b => {
+      const h = hh(b.dataset.id);
+      if (h) save("Households", Object.assign({}, h, { care: "", careSince: "" }), { panel: true, msg: "Care flag cleared." });
+    },
+    makeregular: b => {
+      const h = hh(b.dataset.id);
+      if (h) save("Households", Object.assign({}, h, { status: "" }), { panel: true, msg: `The ${h.name} household is now a regular household.` });
+    },
+    attend: () => openPanel({ type: "attend", date: lastSunday() }),
+    saveattend: async () => {
+      const p = panels[panels.length - 1];
+      const date = p.date;
+      if (!isYmd(date)) return toast("Choose a date.");
+      const ids = $$("#pin input.att:checked").map(i => i.value);
+      const before = D.Attendance.slice();
+      D.Attendance = D.Attendance.filter(a => a.date !== date).concat(ids.map(id => ({ id: newId(), date, householdId: id })));
+      persist();
+      closePanel();
+      try {
+        const j = await busy(() => call("setAttendance", { date, householdIds: ids }), `Attendance saved for ${shortDate(date)}: ${ids.length} household${ids.length === 1 ? "" : "s"}.`);
+        D.Attendance = D.Attendance.filter(a => a.date !== date).concat(j.rows || []);
+        persist();
+        render();
+      } catch (e) {
+        D.Attendance = before;
+        persist();
+        render();
+      }
+    },
+    addvisitor: () => openPanel({ type: "visitor" }),
+    savevisitor: async () => {
+      const name = val("v-name");
+      if (!name) return toast("Write the family’s last name.");
+      const first = isYmd(val("v-date")) ? val("v-date") : lastSunday();
+      const id = newId();
+      const how = val("v-how"), pray = val("v-pray");
+      const notes = [how ? "How they found us: " + how : "", pray ? "Prayer request: " + pray : ""].filter(Boolean).join("\n");
+      const later = (a, b) => (a > b ? a : b);
+      const ops = [["Households", { id, name, address: val("v-addr"), phone: val("v-phone"), area: "", visitEveryDays: String(DEFAULT_VISIT_DAYS), lastContacted: "", lastVisited: "", anniversary: "", notes, care: "", careSince: "", status: "visitor", firstVisit: first, prayedOn: "" }]];
+      val("v-people").split(/,|&|\band\b/).map(x => x.trim()).filter(Boolean)
+        .forEach(n => ops.push(["People", { id: newId(), householdId: id, name: n, role: "", birthday: "" }]));
+      const callDue = later(addDays(first, 2), today());
+      ops.push(["Followups", { id: newId(), householdId: id, visitId: "", text: "Call to thank them for coming", due: callDue, done: "" }]);
+      ops.push(["Followups", { id: newId(), householdId: id, visitId: "", text: "Visit them", due: later(addDays(first, 21), today()), done: "" }]);
+      ops.push(["Attendance", { id: newId(), date: first, householdId: id }]);
+      ops.forEach(([t, r]) => put(t, r));
+      persist();
+      closePanel();
+      try {
+        const j = await busy(() => call("batch", { ops: ops.map(([table, row]) => ({ table, row })) }), `Added the ${name} family as visitors. Call them by ${shortDate(callDue)}.`);
+        (j.rows || []).forEach((r, i) => { if (ops[i]) put(ops[i][0], r); });
+        persist();
+        render();
+      } catch (e) {
+        ops.forEach(([t, r]) => drop(t, r.id));
+        persist();
+        render();
+      }
+    },
+    fow: () => openPanel({ type: "fow" }),
+    setfow: async b => {
+      const id = b.dataset.id, week = weekOf(), target = hh(id);
+      if (!target) return;
+      const before = D.Households.filter(h => h.id === id || h.prayedOn === week).map(h => Object.assign({}, h));
+      D.Households.forEach(h => { if (h.id !== id && h.prayedOn === week) put("Households", Object.assign({}, h, { prayedOn: "" })); });
+      put("Households", Object.assign({}, target, { prayedOn: week }));
+      persist();
+      closePanel();
+      try {
+        const j = await busy(() => call("setFamilyOfWeek", { householdId: id, week }), `Family of the week: ${fam(target)}.`);
+        (j.households || []).forEach(r => put("Households", r));
+        persist();
+        render();
+      } catch (e) {
+        before.forEach(r => put("Households", r));
+        persist();
+        render();
+      }
+    },
     testpush: () => busy(() => call("testPush"), "Sent. It should arrive within a minute.").catch(() => {})
   };
 
@@ -869,13 +1039,21 @@
       return;
     }
     const top = panels[panels.length - 1];
+    if (top && top.type === "attend") {
+      if (t.dataset.attdate) { top.date = t.value; renderPanel(); }
+      else if (t.classList.contains("att")) $("#att-count").textContent = `${$$("#pin input.att:checked").length} checked.`;
+      return;
+    }
     if (!top || top.type !== "hh") return;
     const h = hh(top.id);
     if (!h) return;
     if (t.dataset.f) {
       const v = t.tagName === "TEXTAREA" ? t.value : t.value.trim();
-      if ((h[t.dataset.f] || "") === v) return;
-      save("Households", Object.assign({}, h, { [t.dataset.f]: v }));
+      const f = t.dataset.f;
+      if ((h[f] || "") === v) return;
+      const upd = Object.assign({}, h, { [f]: v });
+      if (f === "care") upd.careSince = v ? (h.care ? (h.careSince || today()) : today()) : "";
+      save("Households", upd, { panel: f === "care", msg: f === "care" ? (v ? "Marked for care. You’ll be reminded every few days." : "Care flag cleared.") : "" });
       return;
     }
     const md = t.closest("[data-md]");
