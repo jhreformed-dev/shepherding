@@ -415,7 +415,8 @@
     return regs.map(hhButton).join("") + (vis.length ? `<h2 class="sh">Visitors</h2>` + vis.map(hhButton).join("") : "");
   };
   const vPeople = () => `
-    ${v2() ? `<div class="quick" style="margin-top:12px"><button class="btn" type="button" data-act="attend">Take attendance</button><button class="btn ghost" type="button" data-act="addvisitor">Add a visitor</button></div>` : ""}
+    ${v2() ? `<div class="quick" style="margin-top:12px"><button class="btn" type="button" data-act="attend">Take attendance</button><button class="btn ghost" type="button" data-act="addvisitor">Add a visitor</button></div>
+    <div class="chips"><button class="link" type="button" data-act="atthistory">Attendance history</button></div>` : ""}
     <label class="fld" style="margin-top:12px"><span class="sr">Search</span><input type="text" id="q" placeholder="Search by name" value="${esc(search)}" autocomplete="off" autocapitalize="words"></label>
     <div id="plist">${peopleList()}</div>
     <div class="addrow"><input type="text" id="newh" placeholder="New household: last name" autocomplete="off" autocapitalize="words"><button class="btn" type="button" data-act="addh">Add</button></div>`;
@@ -610,6 +611,7 @@
     ${regulars().map(row).join("")}
     ${vis.length ? `<div class="grp"><h3>Visitors</h3>${vis.map(row).join("")}</div>` : ""}
     <p class="hint" id="att-count">${present.size} checked.</p>
+    ${panels.length < 2 && attDates().length ? `<div class="chips" style="margin-top:0"><button class="link" type="button" data-act="atthistory">See attendance history</button></div>` : ""}
     <button class="btn wide" type="button" data-act="saveattend" style="margin-top:8px">Save attendance</button>`;
   };
 
@@ -637,7 +639,36 @@
     ${regulars().map(h => `<div class="line"><button class="tx" type="button" data-act="setfow" data-id="${esc(h.id)}"><b>${esc(Fam(h))}</b> <span class="muted">${cur && cur.id === h.id ? "· this week" : isYmd(h.prayedOn) && h.prayedOn < weekOf() ? "· last " + esc(shortDate(h.prayedOn)) : ""}</span></button></div>`).join("")}`;
   };
 
-  const PANELS = { hh: pHH, sched: pSched, done: pDone, trip: pTrip, attend: pAttend, visitor: pVisitor, fow: pFow };
+  const pHistory = () => {
+    const head = `<div class="ph"><h2>Attendance history<span class="who">Households at church each Sunday</span></h2>${X}</div>`;
+    const ds = attDates();
+    if (!ds.length) return head + `<p class="clear">No attendance taken yet.</p><button class="btn wide" type="button" data-act="attend" style="margin-top:12px">Take attendance</button>`;
+    const cols = ds.slice(0, 6).reverse();
+    const md = d => `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
+    const total = H => (d => H.filter(h => presentOn(h.id, d)).length);
+    const rowFor = h => {
+      const cells = cols.map(d => {
+        if (isVisitor(h) && isYmd(h.firstVisit) && d < h.firstVisit) return `<td></td>`;
+        return presentOn(h.id, d) ? `<td class="y" aria-label="Present ${md(d)}">●</td>` : `<td class="n" aria-label="Absent ${md(d)}">○</td>`;
+      }).join("");
+      return `<tr><td><button class="link nm" type="button" data-act="hh" data-id="${esc(h.id)}">${esc(h.name)}</button></td>${cells}</tr>`;
+    };
+    const regs = regulars(), vis = visitors();
+    return head + `
+    <div class="grp"><h3>Sundays</h3>
+      ${ds.slice(0, 12).map(d => { const n = D.Attendance.filter(a => a.date === d).length; return `<div class="line"><button class="tx" type="button" data-act="attendon" data-date="${esc(d)}"><b>${esc(longDate(d).split(", ")[1])}</b> <span class="muted">· ${n} household${n === 1 ? "" : "s"}</span></button><button class="btn small ghost" type="button" data-act="attendon" data-date="${esc(d)}">Change</button></div>`; }).join("")}
+    </div>
+    <div class="grp"><h3>By household</h3>
+      <p class="hint">The last ${cols.length} Sunday${cols.length === 1 ? "" : "s"} taken. ● there, ○ missed.</p>
+      <table class="attgrid">
+        <thead><tr><th></th>${cols.map(d => `<th>${md(d)}</th>`).join("")}</tr></thead>
+        <tbody>${regs.map(rowFor).join("")}
+        ${vis.length ? `<tr><td colspan="${cols.length + 1}" class="sub">Visitors</td></tr>` + vis.map(rowFor).join("") : ""}</tbody>
+      </table>
+    </div>`;
+  };
+
+  const PANELS = { hh: pHH, sched: pSched, done: pDone, trip: pTrip, attend: pAttend, visitor: pVisitor, fow: pFow, history: pHistory };
 
   const editingPanel = () => {
     const a = document.activeElement;
@@ -941,6 +972,8 @@
       if (h) save("Households", Object.assign({}, h, { status: "" }), { panel: true, msg: `The ${h.name} household is now a regular household.` });
     },
     attend: () => openPanel({ type: "attend", date: lastSunday() }),
+    attendon: b => openPanel({ type: "attend", date: b.dataset.date }),
+    atthistory: () => openPanel({ type: "history" }),
     saveattend: async () => {
       const p = panels[panels.length - 1];
       const date = p.date;
