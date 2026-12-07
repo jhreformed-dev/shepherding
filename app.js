@@ -407,7 +407,7 @@
       <div class="seg" role="group" aria-label="Appearance"><button type="button" data-t="auto">Auto</button><button type="button" data-t="light">Light</button><button type="button" data-t="dark">Dark</button></div>
     </div>
     <div class="srow"><h3>How it works</h3>
-      <p>Your list lives in your private Google Sheet. Scheduled visits go on the Church calendar as private events. Your morning list comes about 6:30 AM; on Mondays it’s the week’s report. Each visit gets a reminder about an hour before.</p>
+      <p>Your list lives in your private Google Sheet. Scheduled visits go on the Church calendar as private events. Your morning list comes at 7:15 AM; on Mondays it’s the week’s report. Each visit gets a reminder about an hour before.</p>
     </div>`;
 
   const VIEWS = { today: vToday, visits: vVisits, people: vPeople, areas: vAreas, settings: vSettings };
@@ -950,7 +950,7 @@
     if (Notification.permission === "denied") { txt.textContent = "Blocked in this phone’s settings. Allow notifications for Shepherding there."; return; }
     const on = !!OS.User.PushSubscription.optedIn;
     txt.textContent = on
-      ? "On. Your morning list about 6:30 AM, the week’s report on Mondays, and a reminder about an hour before each visit."
+      ? "On. Your morning list at 7:15 AM, the week’s report on Mondays, and a reminder about an hour before each visit."
       : "Off.";
     btn.hidden = false;
     btn.className = on ? "btn ghost" : "btn";

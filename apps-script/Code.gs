@@ -20,6 +20,7 @@ const APP_URL = 'https://jhreformed-dev.github.io/shepherding/';
 const ONESIGNAL_APP_ID = '48e13bf3-0797-4a4b-8de8-85ce0fc05e47';
 const CONTACT_DAYS = 14;
 const DEFAULT_VISIT_DAYS = 60;
+const MORNING_LIST_AT = '07:15'; // Central time
 const ID_RE = /^[A-Za-z0-9_-]{4,40}$/;
 
 const TABLES = {
@@ -60,10 +61,12 @@ function setup() {
   if (!props.getProperty('PUSH_ALIAS')) props.setProperty('PUSH_ALIAS', 'pastor-' + randomToken_(24));
 
   ScriptApp.getProjectTriggers().forEach(t => {
-    if (['dailyDigest', 'visitReminders'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
+    if (['dailyDigest', 'visitReminders', 'tick'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
   });
-  ScriptApp.newTrigger('dailyDigest').timeBased().atHour(6).nearMinute(30).everyDays(1).inTimezone(TZ).create();
-  ScriptApp.newTrigger('visitReminders').timeBased().everyMinutes(15).create();
+  ScriptApp.newTrigger('tick').timeBased().everyMinutes(5).create();
+  // Setting up after this morning's list time: start the morning list tomorrow, not now.
+  const now = new Date();
+  if (Utilities.formatDate(now, TZ, 'HH:mm') >= MORNING_LIST_AT) props.setProperty('DIGEST_SENT', Utilities.formatDate(now, TZ, 'yyyy-MM-dd'));
 
   ui_('Set up. Next, in the script editor: Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone. Then come back and choose Shepherding > Connect the app.');
 }
@@ -272,7 +275,20 @@ function deleteEvent_(id) {
 
 /* ---------------- Notifications ---------------- */
 
-/** Runs every morning near 6:30. On Mondays it sends the weekly report instead. */
+/** Runs every 5 minutes: visit reminders, and the morning list once a day at 7:15 AM. */
+function tick() {
+  visitReminders();
+  const now = new Date();
+  const today = Utilities.formatDate(now, TZ, 'yyyy-MM-dd');
+  const hm = Utilities.formatDate(now, TZ, 'HH:mm');
+  const props = PropertiesService.getScriptProperties();
+  if (hm >= MORNING_LIST_AT && hm < '12:00' && props.getProperty('DIGEST_SENT') !== today) {
+    props.setProperty('DIGEST_SENT', today);
+    dailyDigest();
+  }
+}
+
+/** The morning list. On Mondays it is the weekly report. */
 function dailyDigest() {
   const d = buildDigest_(new Date());
   if (!d.items.length) return;
@@ -281,7 +297,7 @@ function dailyDigest() {
   sendPush_(d.monday ? 'This week' : 'Today', shown.join('\n'), '#today');
 }
 
-/** Runs every 15 minutes. Sends one reminder about an hour before each scheduled visit. */
+/** Sends one reminder about an hour before each scheduled visit. */
 function visitReminders() {
   const now = new Date();
   const H = readTable_('Households'), P = readTable_('People');
@@ -289,7 +305,7 @@ function visitReminders() {
     if (v.status !== 'planned' || v.reminded === 'yes' || !validYmd_(v.date) || !/^\d{2}:\d{2}$/.test(v.time || '')) return;
     const start = Utilities.parseDate(v.date + ' ' + v.time, TZ, 'yyyy-MM-dd HH:mm');
     const mins = (start.getTime() - now.getTime()) / 60000;
-    if (mins > 35 && mins <= 80) {
+    if (mins > 45 && mins <= 65) {
       const h = H.filter(x => x.id === v.householdId)[0];
       const fam = h ? famName_(h, P) : 'a household';
       const r = sendPush_('Visit at ' + clock_(v.time), cap_(fam) + (h && h.address ? '\n' + h.address : ''), '#visits');

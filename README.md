@@ -11,7 +11,7 @@ This repository holds only the app's code. No names, addresses or notes are stor
 - **People:** each household's people, birthdays, anniversary, address, phone, notes, items of note and history.
 - **Areas:** households grouped by town, with trips planned across several stops at once.
 - **Calendar:** each scheduled visit goes on the Church calendar as a private event.
-- **Notifications:** a morning list about 6:30 AM, a weekly report on Mondays, and a reminder about an hour before each visit. These go through OneSignal to the pastor's phone only.
+- **Notifications:** a morning list at 7:15 AM, a weekly report on Mondays, and a reminder about an hour before each visit. These go through OneSignal to the pastor's phone only.
 
 ## Files
 
