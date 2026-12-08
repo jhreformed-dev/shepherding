@@ -19,8 +19,8 @@
   const EVERY = [[30, "Every month"], [60, "Every 2 months"], [90, "Every 3 months"], [120, "Every 4 months"], [180, "Every 6 months"], [365, "Once a year"]];
   const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-  const TITLES = { today: "Today", visits: "Visits", people: "People", areas: "Areas", settings: "Settings" };
-  const blank = () => ({ Households: [], People: [], Items: [], Visits: [], Followups: [], Log: [], Attendance: [], pushAlias: "", v: 0 });
+  const TITLES = { today: "Today", visits: "Visits", people: "People", worship: "Worship", areas: "Areas", settings: "Settings" };
+  const blank = () => ({ Households: [], People: [], Items: [], Visits: [], Followups: [], Log: [], Attendance: [], Services: [], Songs: [], Inbox: [], pushAlias: "", v: 0 });
 
   const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -120,6 +120,42 @@
   const CARE = ["In the hospital", "Surgery", "New baby", "Grieving", "Illness", "Hard season"];
   const CARE_DAYS = 3;
   const careDue = h => { const last = [h.lastContacted, h.careSince].filter(isYmd).sort().pop(); return !last || since(last) >= CARE_DAYS; };
+  // Lord's Day planning
+  const v3 = () => Number(D.v) >= 3; // the Sheet script has services, songs and the connect-card inbox
+  const PRAYERS = ["Thanksgiving", "Household Roles", "Households", "Heritage", "Ministry", "Providence Presbytery", "Civil Rulers", "Imprecations", "Afflicted"];
+  const PRAYER_DEFAULTS = { 2: "Pray God’s rich blessing on the family of the week.", 8: "Pray for the needs of our congregation." };
+  const SLOTS = ["Call to Worship", "Confession", "Consecration", "Communion", "Commission"];
+  const PREACHER = "Pastor Jacob Hale";
+  const jparse = (x, d) => { try { const v = JSON.parse(x || ""); return v == null ? d : v; } catch (e) { return d; } };
+  const svcOn = date => D.Services.find(x => x.date === date);
+  const songsOf = x => (x ? jparse(x.songs, []) : []).filter(g => g && (g.number || g.title));
+  const prayersOf = x => { const a = x ? jparse(x.prayers, []) : []; return PRAYERS.map((_, i) => a[i] || ""); };
+  const newService = date => ({ id: newId(), date, status: "draft", callToWorship: "", songs: "[]", law: "", pardon: "", creed: "", ot: "", nt: "", sermonTitle: "", preacher: PREACHER, series: "", prayers: JSON.stringify(PRAYERS.map((_, i) => PRAYER_DEFAULTS[i] || "")), notes: "" });
+  const pastServices = before => D.Services.filter(x => x.date < before).sort((a, b) => b.date.localeCompare(a.date));
+  const lastSung = (number, before) => { const x = pastServices(before).find(v => songsOf(v).some(g => g.number === number)); return x ? x.date : ""; };
+  const chapterOf = ref => { const m = String(ref || "").match(/^(.*?\d+)(?::|$)/); return m ? m[1].trim() : String(ref || "").trim(); };
+  const creedParts = c => {
+    const m = /^WSC (\d+)(?:[–-](\d+))?$/.exec(c || "");
+    if (m) return { type: "WSC", from: m[1], to: m[2] || m[1] };
+    return { type: !c ? "" : (c === "Apostles’ Creed" || c === "Nicene Creed") ? c : "Other", text: c || "" };
+  };
+  const creedLabel = c => { const p = creedParts(c); return p.type === "WSC" ? `Westminster Shorter Catechism, Q. ${p.from}${p.to !== p.from ? "–" + p.to : ""}` : (c || ""); };
+  const nextWsc = date => {
+    const x = pastServices(date).find(v => creedParts(v.creed).type === "WSC");
+    if (!x) return null;
+    const n = Number(creedParts(x.creed).to) + 1;
+    return n > 107 ? null : { from: n, to: Math.min(n + 1, 107) };
+  };
+  const sundayOnOrBefore = ymd => addDays(ymd, -dateOf(dn(ymd)).getUTCDay());
+  const svcWarnings = x => {
+    const w = [];
+    songsOf(x).forEach(g => { const l = lastSung(g.number, x.date); if (l && dn(x.date) - dn(l) <= 28) w.push(`No. ${g.number} was sung ${shortDate(l)}.`); });
+    const cw = chapterOf(x.callToWorship);
+    if (cw) { const pv = pastServices(x.date).find(v => chapterOf(v.callToWorship) === cw); if (pv && dn(x.date) - dn(pv.date) <= 56) w.push(`${cw} was the Call to Worship ${shortDate(pv.date)}.`); }
+    ["ot", "nt"].forEach(f => { if (!x[f]) return; const o = D.Services.find(v => v.id !== x.id && (v.ot === x[f] || v.nt === x[f])); if (o) w.push(`${x[f]} is also read ${shortDate(o.date)}.`); });
+    return w;
+  };
+  const cardName = c => [c.first, c.last].filter(Boolean).join(" ") || "No name";
   const talkedBtn = h => `<button class="btn small ghost" type="button" data-act="talked" data-id="${esc(h.id)}">Talked today</button>`;
   const plannedFor = id => D.Visits.filter(v => v.householdId === id && v.status === "planned" && v.date >= today())
     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))[0];
@@ -300,7 +336,13 @@
   const vToday = () => {
     const t = today(), T = dn(t);
     let html = installCard();
-    if (conn && loadedAt && !v2()) html += `<div class="card"><p class="n">One step left</p><p class="a">Update the script in your Shepherding Sheet to turn on attendance, family of the week, care and visitors.</p></div>`;
+    if (conn && loadedAt && !v3()) html += `<div class="card"><p class="n">One step left</p><p class="a">Update the script in your Shepherding Sheet to turn on the newest parts of the app.</p></div>`;
+    if (v3()) {
+      const inbox = D.Inbox.filter(c => c.status === "new");
+      if (inbox.length) html += `<div class="card"><p class="n">Connect card${inbox.length === 1 ? "" : "s"}</p><p class="a">${inbox.length} waiting: ${esc(inbox.map(cardName).join(", "))}.</p><div class="row"><button class="btn small" type="button" data-act="inbox">Review</button></div></div>`;
+      const sun = weekOf(), plan = svcOn(sun);
+      if (!plan || plan.status !== "ready") html += `<div class="card"><p class="n">${sun === today() ? "Today’s service" : "Sunday’s service"}</p><p class="a">${esc(longDate(sun))}: ${plan ? "still a draft" : "not planned yet"}.</p><div class="row"><button class="btn small" type="button" data-act="svc" data-date="${sun}">${plan ? "Finish the plan" : "Plan it"}</button></div></div>`;
+    }
     const ls = lastSunday();
     if (v2() && new Date().getDay() <= 3 && D.Households.length && !D.Attendance.some(a => a.date === ls)) {
       html += `<div class="card"><p class="n">Take attendance</p><p class="a">For ${esc(longDate(ls))}.</p><div class="row"><button class="btn small" type="button" data-act="attend">Take attendance</button></div></div>`;
@@ -453,6 +495,7 @@
     <div class="srow"><h3>Notifications</h3><p id="push-text">Checking…</p>
       <div class="chips"><button class="btn" type="button" id="push-btn" hidden>Turn on</button><button class="btn ghost" type="button" id="push-test" data-act="testpush" hidden>Send a test</button></div>
     </div>
+    ${conn && v3() ? `<div class="srow"><h3>Connect card</h3><p>The connect card on the church site sends cards to your inbox here. To switch it on, copy this phone’s script address and send it to Claude. The address alone can’t open your list.</p><div class="chips"><button class="btn small ghost" type="button" data-act="copyconn">Copy the script address</button></div></div>` : ""}
     <div class="srow"><h3>Appearance</h3>
       <div class="seg" role="group" aria-label="Appearance"><button type="button" data-t="auto">Auto</button><button type="button" data-t="light">Light</button><button type="button" data-t="dark">Dark</button></div>
     </div>
@@ -460,7 +503,64 @@
       <p>Your list lives in your private Google Sheet. Scheduled visits go on the Church calendar as private events. Your morning list comes at 7:15 AM; on Mondays it’s the week’s report. Each visit gets a reminder about an hour before.</p>
     </div>`;
 
-  const VIEWS = { today: vToday, visits: vVisits, people: vPeople, areas: vAreas, settings: vSettings };
+  let churchBulletins = null;
+  const fetchBulletins = () => {
+    if (churchBulletins) return;
+    churchBulletins = [];
+    fetch("/Family-worship/bulletins.json", { cache: "no-store" })
+      .then(r => (r.ok ? r.json() : []))
+      .then(b => { churchBulletins = Array.isArray(b) ? b : []; if (view === "worship") render(); })
+      .catch(() => {});
+  };
+  const bulletinToService = b => {
+    const m = /^([A-Za-z]+) (\d{1,2}), (\d{4})$/.exec(b.date || "");
+    if (!m || MONTHS.indexOf(m[1]) < 0) return null;
+    const date = `${m[3]}-${pad(MONTHS.indexOf(m[1]) + 1)}-${pad(Number(m[2]))}`;
+    const items = (b.sections || []).reduce((a, x) => a.concat(x.items || []), []);
+    const by = l => items.find(i => i.label === l) || {};
+    const songs = items.filter(i => i.song && i.number && i.song !== "Doxology").map(i => ({ slot: "Call to Worship", number: String(i.number), title: i.song }));
+    const cf = by("Confession of Faith");
+    let creed = cf.ref || "";
+    if (cf.ref === "Westminster Shorter Catechism" && (cf.qa || []).length) {
+      const ns = cf.qa.map(q => (/Q\. ?(\d+)/.exec(q.q) || [])[1]).filter(Boolean);
+      if (ns.length) creed = ns.length > 1 ? `WSC ${ns[0]}–${ns[ns.length - 1]}` : `WSC ${ns[0]}`;
+    }
+    const sermon = by("Sermon"), pr = (b.prayers || []).slice(0, PRAYERS.length);
+    return Object.assign(newService(date), {
+      status: "ready", callToWorship: by("Call to Worship").ref || "", songs: JSON.stringify(songs),
+      law: by("Reading of the Law").ref || "", pardon: by("Assurance of Pardon").ref || "", creed,
+      ot: by("Old Testament Reading").ref || "", nt: by("New Testament Reading").ref || "",
+      sermonTitle: sermon.title || "", preacher: sermon.ref || PREACHER, prayers: JSON.stringify(PRAYERS.map((_, i) => pr[i] || ""))
+    });
+  };
+  const importable = () => (churchBulletins || []).map(bulletinToService).filter(x => x && !svcOn(x.date));
+
+  const svcCard = date => {
+    const x = svcOn(date);
+    const n = dn(date) - dn(today());
+    const when = n === 0 ? "Today" : longDate(date);
+    if (!x) return `<div class="card"><p class="d">${esc(when)}</p><p class="n ${n < 7 ? "when" : "muted"}">Not planned</p><div class="row"><button class="btn small" type="button" data-act="svc" data-date="${date}">Plan it</button></div></div>`;
+    const sg = songsOf(x), w = svcWarnings(x);
+    return `<div class="card"><p class="d">${esc(when)} · ${x.status === "ready" ? "Ready" : `<span class="when">Draft</span>`}</p>
+      <p class="n">${esc(x.sermonTitle || "No sermon title yet")}</p>
+      <p class="a">${esc([x.nt || x.ot, sg.map(g => `No. ${g.number} ${g.title}`).join("; ")].filter(Boolean).join(" · ") || "Nothing chosen yet")}</p>
+      ${w.length ? `<p class="a when">${esc(w.join(" "))}</p>` : ""}
+      <div class="row"><button class="btn small ghost" type="button" data-act="svc" data-date="${date}">Open</button></div></div>`;
+  };
+  const vWorship = () => {
+    if (!v3()) return `<p class="clear">Update the script in your Shepherding Sheet to turn on Lord’s Day planning.</p>`;
+    const first = weekOf();
+    let html = "";
+    const imp = importable();
+    if (imp.length) html += `<div class="card"><p class="n">Bring in past services</p><p class="a">The church app has ${imp.length} Lord’s Day${imp.length === 1 ? "" : "s"} not planned here yet: ${esc(imp.map(x => shortDate(x.date)).join(", "))}. Bring ${imp.length === 1 ? "it" : "them"} in so the planner knows what was sung and read.</p><div class="row"><button class="btn small" type="button" data-act="importsvc">Bring ${imp.length === 1 ? "it" : "them"} in</button></div></div>`;
+    html += `<h2 class="sh">Coming Lord’s Days</h2>` + Array.from({ length: 6 }, (_, i) => svcCard(addDays(first, 7 * i))).join("");
+    const past = pastServices(first).slice(0, 12);
+    if (past.length) html += `<h2 class="sh">Past Lord’s Days</h2>` + past.map(x => `<div class="line"><button class="tx" type="button" data-act="svc" data-date="${x.date}"><b>${esc(shortDate(x.date))}:</b> ${esc(x.sermonTitle || "No sermon title")}<br><span class="muted">${esc([x.nt || x.ot, songsOf(x).map(g => "No. " + g.number).join(", ")].filter(Boolean).join(" · "))}</span></button></div>`).join("");
+    if (!D.Songs.length) html += `<p class="hint">Your Treasury song list didn’t load. In the Sheet, use Shepherding > Refresh song list.</p>`;
+    return html;
+  };
+
+  const VIEWS = { today: vToday, visits: vVisits, people: vPeople, worship: vWorship, areas: vAreas, settings: vSettings };
 
   /* ---------- Panels ---------- */
   const pHH = p => {
@@ -668,7 +768,199 @@
     </div>`;
   };
 
-  const PANELS = { hh: pHH, sched: pSched, done: pDone, trip: pTrip, attend: pAttend, visitor: pVisitor, fow: pFow, history: pHistory };
+  const pService = p => {
+    const exists = !!svcOn(p.date);
+    const x = svcOn(p.date) || newService(p.date);
+    const songs = songsOf(x);
+    const cp = creedParts(x.creed);
+    const ctype = p.ctype !== undefined ? p.ctype : cp.type;
+    const nx = nextWsc(p.date);
+    const pr = prayersOf(x);
+    const prev = pastServices(p.date)[0];
+    const prevPr = prev ? prayersOf(prev) : [];
+    const fw = regulars().find(h => h.prayedOn === p.date);
+    const care = sortedH().filter(h => h.care);
+    const warn = exists ? svcWarnings(x) : [];
+    const ref = (f, label, ph) => `<label class="fld"><span>${label}</span><input type="text" data-sf="${f}" value="${esc(x[f])}" placeholder="${esc(ph)}" autocomplete="off" autocapitalize="words"></label>`;
+    const opt = (v, l) => `<option value="${esc(v)}"${ctype === v ? " selected" : ""}>${esc(l)}</option>`;
+    return `
+    <div class="ph"><h2>${esc(longDate(p.date))}<span class="who">${exists ? (x.status === "ready" ? "Ready" : "Draft") : "Not planned yet"}</span></h2>${X}</div>
+    ${warn.length ? `<p class="flag">${warn.map(esc).join("<br>")}</p>` : ""}
+    <div class="grp"><h3>I. God Calls Us to Worship</h3>
+      ${ref("callToWorship", "Call to Worship", "Psalm 29:1–2, 11")}
+      <div class="fld"><span>Psalm or hymn</span>
+        ${songs.map((g, i) => `<div class="item"><p><b>No. ${esc(g.number)}</b> ${esc(g.title)}${i ? ` <small>· ${esc(g.slot || "Song")}</small>` : ""}</p><button class="btn small ghost" type="button" data-act="picksong" data-i="${i}">Change</button></div>`).join("")}
+        ${songs.length ? "" : `<button class="btn ghost wide" type="button" data-act="picksong" data-i="0">Choose a psalm or hymn</button>`}
+      </div>
+      ${songs.length ? `<div class="chips" style="margin-top:0"><button class="link" type="button" data-act="picksong" data-i="${songs.length}">Add another song</button></div>` : ""}
+    </div>
+    <div class="grp"><h3>II. God Calls Us to Confession</h3>
+      ${ref("law", "Reading of the Law", "Galatians 5:16–21")}
+      ${ref("pardon", "Assurance of Pardon", "Galatians 5:22–24")}
+      <label class="fld"><span>Confession of Faith</span><select data-creed="type">${opt("", "Choose")}${opt("WSC", "Westminster Shorter Catechism")}${opt("Apostles’ Creed", "Apostles’ Creed")}${opt("Nicene Creed", "Nicene Creed")}${opt("Other", "Other")}</select></label>
+      ${ctype === "WSC" ? `<div class="two"><label class="fld"><span>From Q.</span><input type="number" inputmode="numeric" min="1" max="107" data-creed="from" value="${esc(cp.type === "WSC" ? cp.from : "")}"></label><label class="fld"><span>To Q.</span><input type="number" inputmode="numeric" min="1" max="107" data-creed="to" value="${esc(cp.type === "WSC" ? cp.to : "")}"></label></div>` : ""}
+      ${ctype === "Other" ? `<label class="fld"><span>Which</span><input type="text" data-creed="text" value="${esc(cp.type === "Other" ? cp.text : "")}" autocomplete="off"></label>` : ""}
+      ${nx && !(cp.type === "WSC" && Number(cp.from) === nx.from) ? `<p class="hint">Next in order: Q. ${nx.from}${nx.to !== nx.from ? "–" + nx.to : ""}. <button class="link" type="button" data-act="usewsc" data-from="${nx.from}" data-to="${nx.to}">Use it</button></p>` : ""}
+    </div>
+    <div class="grp"><h3>III. Prayers in the Bulletin</h3>
+      ${PRAYERS.map((c, i) => `<label class="fld"><span>${esc(c)}${i === 2 && fw ? ` · this week, ${esc(fam(fw))}` : ""}${i === 8 && care.length ? ` · in care: ${esc(care.map(fam).join(", "))}` : ""}</span><input type="text" data-pr="${i}" value="${esc(pr[i])}" placeholder="${esc(prevPr[i] && prevPr[i] !== pr[i] ? "Last time: " + prevPr[i] : "")}" autocomplete="off"></label>`).join("")}
+      <p class="hint">The family of the week and those in care show here for your own praying. The bulletin keeps them general.</p>
+    </div>
+    <div class="grp"><h3>IV. God Speaks to Us in His Word</h3>
+      ${ref("ot", "Old Testament Reading", "Genesis 3:8–13")}
+      ${ref("nt", "New Testament Reading", "1 Corinthians 5")}
+      ${ref("sermonTitle", "Sermon title", "")}
+      <div class="two">${ref("preacher", "Preacher", PREACHER)}${ref("series", "Series", "1 Corinthians")}</div>
+    </div>
+    <div class="grp"><h3>Notes</h3><textarea data-sf="notes" rows="3" placeholder="Anything else for this Lord’s Day">${esc(x.notes)}</textarea></div>
+    <div class="quick">
+      <button class="btn${x.status === "ready" ? " ghost" : ""}" type="button" data-act="svcready">${x.status === "ready" ? "Mark as draft" : "Mark ready"}</button>
+      <button class="btn ghost" type="button" data-act="svccopy">Copy the plan</button>
+    </div>
+    <p class="hint">When it’s ready, ask Claude to build Sunday’s bulletin. Claude reads the plan from your Sheet. Or copy it and send it.</p>
+    ${exists ? `<div class="danger"><button class="${confirmKey === "s:" + x.id ? "btn" : "link"}" type="button" data-act="svcdel" data-id="${esc(x.id)}">${confirmKey === "s:" + x.id ? "Tap again to delete this plan" : "Delete this plan"}</button></div>` : ""}`;
+  };
+
+  const songPool = () => {
+    const map = new Map();
+    D.Songs.forEach(g => map.set(String(g.number), { number: String(g.number), title: g.title, kind: g.kind || "", slot: g.slot || "" }));
+    D.Services.forEach(x => songsOf(x).forEach(g => { if (g.number && !map.has(g.number)) map.set(g.number, { number: g.number, title: g.title, kind: /^psalm/i.test(g.title) ? "Psalm" : "", slot: "" }); }));
+    return Array.from(map.values()).sort((a, b) => (Number(a.number) || 0) - (Number(b.number) || 0));
+  };
+  const songRows = p => {
+    const q = (p.q || "").trim().toLowerCase();
+    const f = p.f || "All";
+    const list = songPool().filter(g => (f === "All" || (f === "Psalms" ? (g.kind === "Psalm" || /^psalm/i.test(g.title)) : g.slot === f))
+      && (!q || g.title.toLowerCase().includes(q) || g.number === q));
+    if (!list.length) return `<p class="clear">No song in your list matches. Add it below.</p>`;
+    return list.map(g => {
+      const l = lastSung(g.number, p.date);
+      const recent = l && dn(p.date) - dn(l) <= 28;
+      return `<div class="line"><button class="tx" type="button" data-act="choosesong" data-n="${esc(g.number)}" data-t="${esc(g.title)}"><b>${esc(g.number)}</b> ${esc(g.title)}<br><span class="${recent ? "when" : "muted"}">${esc([g.slot, l ? "last sung " + shortDate(l) : "not sung here yet"].filter(Boolean).join(" · "))}</span></button></div>`;
+    }).join("");
+  };
+  const pSongs = p => `
+    <div class="ph"><h2>Choose a song<span class="who">${esc(longDate(p.date))}</span></h2>${X}</div>
+    <label class="fld" style="margin-top:14px"><span class="sr">Search</span><input type="text" id="song-q" placeholder="Search by title or number" value="${esc(p.q || "")}" autocomplete="off"></label>
+    <div class="chips" style="margin-top:2px">${["All", "Psalms"].concat(SLOTS).map(f => `<button class="chip${(p.f || "All") === f ? " on" : ""}" type="button" data-act="songfilter" data-f="${esc(f)}">${esc(f)}</button>`).join("")}</div>
+    <div id="songlist">${songRows(p)}</div>
+    <div class="grp"><h3>Not in the list?</h3><p class="hint">Type the number and title exactly as the Treasury has them.</p>
+      <div class="msong"><input type="text" id="ms-n" inputmode="numeric" placeholder="No." autocomplete="off"><input type="text" id="ms-t" placeholder="Title" autocomplete="off" autocapitalize="words"><button class="btn small" type="button" data-act="manualsong">Use</button></div>
+    </div>
+    ${p.i < songsOf(svcOn(p.date)).length ? `<div class="danger"><button class="link" type="button" data-act="removesong">Remove this song</button></div>` : ""}`;
+
+  const pInbox = () => {
+    const list = D.Inbox.filter(c => c.status === "new").sort((a, b) => a.received.localeCompare(b.received));
+    return `<div class="ph"><h2>Connect cards<span class="who">${list.length ? list.length + " waiting" : "All caught up"}</span></h2>${X}</div>` +
+      (list.length ? list.map(c => {
+        const m = c.matchId && hh(c.matchId);
+        const bits = [c.firstTime ? "First visit" : m ? `Looks like the ${m.name} household` : "Not matched", c.wantsVisit ? "asked for a visit" : "", c.prayer ? "prayer request" : ""].filter(Boolean).join(" · ");
+        return `<div class="line"><button class="tx" type="button" data-act="card" data-id="${esc(c.id)}"><b>${esc(cardName(c))}</b> <span class="muted">· ${esc(shortDate(c.received.slice(0, 10)))}</span><br><span class="${c.wantsVisit ? "when" : "muted"}">${esc(bits)}</span></button></div>`;
+      }).join("") : `<p class="clear">No cards waiting.</p>`);
+  };
+  const pCard = p => {
+    const c = D.Inbox.find(x => x.id === p.id);
+    if (!c) return `<div class="ph"><h2>Not found</h2>${X}</div>`;
+    const match = p.match !== undefined ? p.match : (c.matchId && hh(c.matchId) ? c.matchId : (c.firstTime ? "new" : ""));
+    const h = match && match !== "new" ? hh(match) : null;
+    const row = (k, v) => (v ? `<li><span>${esc(k)}</span>${esc(v)}</li>` : "");
+    let html = `<div class="ph"><h2>${esc(cardName(c))}<span class="who">Connect card · ${esc(longDate(c.received.slice(0, 10)))}</span></h2>${X}</div>
+      <ul class="hist" style="margin-top:12px">${row("Others in the household", c.people)}${row("Phone", c.phone)}${row("Email", c.email)}${row("Address", c.address)}${row("First time with us", c.firstTime ? "Yes" : "")}${row("How they found us", c.how)}${row("Prayer request", c.prayer)}${row("Visit", c.wantsVisit ? "Asked for a visit from the pastor" : "")}</ul>
+      <label class="fld" style="margin-top:16px"><span>Whose card is this?</span><select data-cardmatch="1"><option value="">Choose</option><option value="new"${match === "new" ? " selected" : ""}>A new visitor household</option>${sortedH().map(x => `<option value="${esc(x.id)}"${match === x.id ? " selected" : ""}>${esc(Fam(x))}</option>`).join("")}</select></label>`;
+    if (h) {
+      const digits = v => String(v || "").replace(/\D/g, "");
+      const ph = c.phone && digits(c.phone) !== digits(h.phone);
+      const ad = c.address && c.address.trim().toLowerCase() !== (h.address || "").trim().toLowerCase();
+      const opt = (k, label, on) => `<label class="pick"><input type="checkbox" class="ca" value="${k}"${on ? " checked" : ""}><span>${label}</span></label>`;
+      html += `<div class="grp"><h3>Add to the ${esc(h.name)} household</h3>
+        ${c.prayer ? opt("prayer", "Add the prayer request to items of note", true) : ""}
+        ${c.wantsVisit ? opt("visit", "Add a follow-up: they asked for a visit, due in a week", true) : ""}
+        ${ph ? opt("phone", `Change phone: ${esc(h.phone || "none")} → <b>${esc(c.phone)}</b>`, !h.phone) : ""}
+        ${ad ? opt("address", `Change address: ${esc(h.address || "none")} → <b>${esc(c.address)}</b>`, !h.address) : ""}
+        ${c.email ? opt("email", `Add the email to their notes: ${esc(c.email)}`, true) : ""}
+        <button class="btn wide" type="button" data-act="applycard" style="margin-top:12px">Apply</button></div>`;
+    } else if (match === "new") {
+      html += `<div class="grp"><h3>Add as a visitor</h3>
+        <label class="fld"><span>Last name</span><input type="text" id="v-name" value="${esc(c.last)}" autocomplete="off"></label>
+        <label class="fld"><span>First names</span><input type="text" id="v-people" value="${esc([c.first, c.people].filter(Boolean).join(", "))}" autocomplete="off"></label>
+        <div class="two"><label class="fld"><span>Phone</span><input type="tel" id="v-phone" value="${esc(c.phone)}" autocomplete="off"></label><label class="fld"><span>First Sunday</span><input type="date" id="v-date" value="${esc(sundayOnOrBefore(c.received.slice(0, 10)))}" max="${today()}"></label></div>
+        <label class="fld"><span>Address</span><input type="text" id="v-addr" value="${esc(c.address)}" autocomplete="off"></label>
+        <p class="hint">How they found us, the prayer request and the email go into the household’s notes. A thank-you call and a visit are added as follow-ups.</p>
+        <button class="btn wide" type="button" data-act="cardvisitor">Add visitor</button></div>`;
+    }
+    html += `<div class="danger"><button class="${confirmKey === "c:" + c.id ? "btn" : "link"}" type="button" data-act="dismisscard" data-id="${esc(c.id)}">${confirmKey === "c:" + c.id ? "Tap again to dismiss this card" : "Dismiss without adding anything"}</button></div>`;
+    return html;
+  };
+
+  const PANELS = { hh: pHH, sched: pSched, done: pDone, trip: pTrip, attend: pAttend, visitor: pVisitor, fow: pFow, history: pHistory, service: pService, songs: pSongs, inbox: pInbox, card: pCard };
+
+  // Applies several rows at once: on the phone first, then in the Sheet. Puts them back if the Sheet refuses.
+  const runOps = async (ops, msg) => {
+    const before = ops.map(([t, r]) => { const o = D[t].find(x => x.id === r.id); return o ? Object.assign({}, o) : null; });
+    ops.forEach(([t, r]) => put(t, r));
+    persist();
+    render();
+    try {
+      const j = await busy(() => call("batch", { ops: ops.map(([table, row]) => ({ table, row })) }), msg);
+      (j.rows || []).forEach((r, i) => { if (ops[i]) put(ops[i][0], r); });
+      persist();
+      render();
+      return true;
+    } catch (e) {
+      ops.forEach(([t, r], i) => { if (before[i]) put(t, before[i]); else drop(t, r.id); });
+      persist();
+      render();
+      return false;
+    }
+  };
+  const visitorOps = f => {
+    const id = newId();
+    const first = isYmd(f.date) ? f.date : lastSunday();
+    const later = (a, b) => (a > b ? a : b);
+    const notes = [f.how ? "How they found us: " + f.how : "", f.pray ? "Prayer request: " + f.pray : "", f.email ? "Email: " + f.email : ""].filter(Boolean).join("\n");
+    const ops = [["Households", { id, name: f.name, address: f.addr || "", phone: f.phone || "", area: "", visitEveryDays: String(DEFAULT_VISIT_DAYS), lastContacted: "", lastVisited: "", anniversary: "", notes, care: "", careSince: "", status: "visitor", firstVisit: first, prayedOn: "" }]];
+    String(f.people || "").split(/,|&|\band\b/).map(x => x.trim()).filter(Boolean)
+      .forEach(n => ops.push(["People", { id: newId(), householdId: id, name: n, role: "", birthday: "" }]));
+    const callDue = later(addDays(first, 2), today());
+    ops.push(["Followups", { id: newId(), householdId: id, visitId: "", text: "Call to thank them for coming", due: callDue, done: "" }]);
+    ops.push(["Followups", { id: newId(), householdId: id, visitId: "", text: "Visit them", due: later(addDays(first, 21), today()), done: "" }]);
+    ops.push(["Attendance", { id: newId(), date: first, householdId: id }]);
+    return { ops, id, callDue };
+  };
+  const readVisitorForm = () => ({ name: val("v-name"), people: val("v-people"), phone: val("v-phone"), date: val("v-date"), addr: val("v-addr"), how: val("v-how"), pray: val("v-pray") });
+  const setSong = g => {
+    const p = panels[panels.length - 1];
+    const x = svcOn(p.date) || newService(p.date);
+    const arr = songsOf(x);
+    const known = songPool().find(v => v.number === g.number);
+    arr[p.i] = { slot: p.i === 0 ? "Call to Worship" : ((known && known.slot) || "Song"), number: g.number, title: g.title };
+    save("Services", Object.assign({}, x, { songs: JSON.stringify(arr.filter(Boolean)) }));
+    closePanel();
+  };
+  const planText = x => {
+    const L = [`Lord’s Day, ${longDate(x.date).split(", ")[1]}, ${x.date.slice(0, 4)}`];
+    const add = (k, v) => { if (v) L.push(`${k}: ${v}`); };
+    add("Call to Worship", x.callToWorship);
+    songsOf(x).forEach((g, i) => add(i ? (g.slot || "Song") : "Psalm or hymn", `No. ${g.number}, ${g.title}`));
+    add("Reading of the Law", x.law);
+    add("Assurance of Pardon", x.pardon);
+    add("Confession of Faith", creedLabel(x.creed));
+    add("Old Testament Reading", x.ot);
+    add("New Testament Reading", x.nt);
+    add("Sermon", [x.sermonTitle ? `“${x.sermonTitle}”` : "", x.preacher].filter(Boolean).join(", "));
+    add("Series", x.series);
+    const pr = prayersOf(x).map((t, i) => (t ? `${PRAYERS[i]}: ${t}` : "")).filter(Boolean);
+    if (pr.length) { L.push("Prayers:"); pr.forEach(t => L.push("- " + t)); }
+    add("Notes", x.notes);
+    return L.join("\n");
+  };
+  const copyText = async (text, ok) => {
+    try { await navigator.clipboard.writeText(text); toast(ok); }
+    catch (e) {
+      if (navigator.share) { try { await navigator.share({ text }); } catch (e2) {} }
+      else toast("Couldn’t copy on this phone.");
+    }
+  };
 
   const editingPanel = () => {
     const a = document.activeElement;
@@ -735,6 +1027,7 @@
       }
     }
     if (view === "settings") { themeUI(); pushUI(); }
+    if (view === "worship" && v3()) fetchBulletins();
     status();
   };
   const route = () => {
@@ -995,36 +1288,90 @@
       }
     },
     addvisitor: () => openPanel({ type: "visitor" }),
-    savevisitor: async () => {
-      const name = val("v-name");
-      if (!name) return toast("Write the family’s last name.");
-      const first = isYmd(val("v-date")) ? val("v-date") : lastSunday();
-      const id = newId();
-      const how = val("v-how"), pray = val("v-pray");
-      const notes = [how ? "How they found us: " + how : "", pray ? "Prayer request: " + pray : ""].filter(Boolean).join("\n");
-      const later = (a, b) => (a > b ? a : b);
-      const ops = [["Households", { id, name, address: val("v-addr"), phone: val("v-phone"), area: "", visitEveryDays: String(DEFAULT_VISIT_DAYS), lastContacted: "", lastVisited: "", anniversary: "", notes, care: "", careSince: "", status: "visitor", firstVisit: first, prayedOn: "" }]];
-      val("v-people").split(/,|&|\band\b/).map(x => x.trim()).filter(Boolean)
-        .forEach(n => ops.push(["People", { id: newId(), householdId: id, name: n, role: "", birthday: "" }]));
-      const callDue = later(addDays(first, 2), today());
-      ops.push(["Followups", { id: newId(), householdId: id, visitId: "", text: "Call to thank them for coming", due: callDue, done: "" }]);
-      ops.push(["Followups", { id: newId(), householdId: id, visitId: "", text: "Visit them", due: later(addDays(first, 21), today()), done: "" }]);
-      ops.push(["Attendance", { id: newId(), date: first, householdId: id }]);
-      ops.forEach(([t, r]) => put(t, r));
-      persist();
+    savevisitor: () => {
+      const f = readVisitorForm();
+      if (!f.name) return toast("Write the family’s last name.");
+      const { ops, callDue } = visitorOps(f);
       closePanel();
-      try {
-        const j = await busy(() => call("batch", { ops: ops.map(([table, row]) => ({ table, row })) }), `Added the ${name} family as visitors. Call them by ${shortDate(callDue)}.`);
-        (j.rows || []).forEach((r, i) => { if (ops[i]) put(ops[i][0], r); });
-        persist();
-        render();
-      } catch (e) {
-        ops.forEach(([t, r]) => drop(t, r.id));
-        persist();
-        render();
-      }
+      runOps(ops, `Added the ${f.name} family as visitors. Call them by ${shortDate(callDue)}.`);
     },
     fow: () => openPanel({ type: "fow" }),
+
+    svc: b => openPanel({ type: "service", date: b.dataset.date }),
+    importsvc: () => {
+      const imp = importable();
+      if (imp.length) runOps(imp.map(x => ["Services", x]), `Brought in ${imp.length} Lord’s Day${imp.length === 1 ? "" : "s"} from the church app.`);
+    },
+    svcready: () => {
+      const p = panels[panels.length - 1];
+      const x = svcOn(p.date) || newService(p.date);
+      const ready = x.status !== "ready";
+      save("Services", Object.assign({}, x, { status: ready ? "ready" : "draft" }), { panel: true, msg: ready ? `${longDate(p.date)} is ready.` : "Marked as a draft." });
+    },
+    svccopy: () => {
+      const p = panels[panels.length - 1];
+      const x = svcOn(p.date);
+      if (!x) return toast("Nothing planned yet.");
+      copyText(planText(x), "Copied. Paste it into a message to Claude.");
+    },
+    svcdel: b => twoTap("s:" + b.dataset.id, () => { remove("Services", b.dataset.id, "Plan deleted."); closePanel(); }),
+    usewsc: b => {
+      const p = panels[panels.length - 1];
+      const x = svcOn(p.date) || newService(p.date);
+      p.ctype = "WSC";
+      save("Services", Object.assign({}, x, { creed: `WSC ${b.dataset.from}${b.dataset.to !== b.dataset.from ? "–" + b.dataset.to : ""}` }), { panel: true });
+    },
+    picksong: b => openPanel({ type: "songs", date: panels[panels.length - 1].date, i: Number(b.dataset.i), q: "", f: "All" }),
+    songfilter: b => { const p = panels[panels.length - 1]; p.f = b.dataset.f; renderPanel(); },
+    choosesong: b => setSong({ number: b.dataset.n, title: b.dataset.t }),
+    manualsong: () => {
+      const n = val("ms-n"), t = val("ms-t");
+      if (!n || !t) return toast("Give both the number and the title.");
+      setSong({ number: n, title: t });
+    },
+    removesong: () => {
+      const p = panels[panels.length - 1];
+      const x = svcOn(p.date);
+      if (x) { const arr = songsOf(x); arr.splice(p.i, 1); save("Services", Object.assign({}, x, { songs: JSON.stringify(arr) })); }
+      closePanel();
+    },
+
+    inbox: () => openPanel({ type: "inbox" }),
+    card: b => openPanel({ type: "card", id: b.dataset.id }),
+    applycard: () => {
+      const p = panels[panels.length - 1];
+      const c = D.Inbox.find(x => x.id === p.id);
+      const h = c && hh(p.match !== undefined ? p.match : c.matchId);
+      if (!h) return toast("Choose the household first.");
+      const picked = new Set($$("#pin input.ca:checked").map(i => i.value));
+      const ops = [];
+      const upd = Object.assign({}, h);
+      if (picked.has("phone")) upd.phone = c.phone;
+      if (picked.has("address")) upd.address = c.address;
+      if (picked.has("email")) upd.notes = [h.notes, "Email: " + c.email].filter(Boolean).join("\n");
+      if (["phone", "address", "email"].some(k => picked.has(k))) ops.push(["Households", upd]);
+      if (picked.has("prayer")) ops.push(["Items", { id: newId(), householdId: h.id, text: "Prayer request: " + c.prayer, date: "" }]);
+      if (picked.has("visit")) ops.push(["Followups", { id: newId(), householdId: h.id, visitId: "", text: "They asked for a visit (connect card)", due: addDays(today(), 7), done: "" }]);
+      ops.push(["Inbox", Object.assign({}, c, { matchId: h.id, status: "done" })]);
+      closePanel();
+      runOps(ops, `Added to the ${h.name} household.`);
+    },
+    cardvisitor: () => {
+      const p = panels[panels.length - 1];
+      const c = D.Inbox.find(x => x.id === p.id);
+      const f = Object.assign(readVisitorForm(), { how: c.how, pray: c.prayer, email: c.email });
+      if (!f.name) return toast("Write the family’s last name.");
+      const { ops, id, callDue } = visitorOps(f);
+      ops.push(["Inbox", Object.assign({}, c, { matchId: id, status: "done" })]);
+      closePanel();
+      runOps(ops, `Added the ${f.name} family as visitors. Call them by ${shortDate(callDue)}.`);
+    },
+    dismisscard: b => twoTap("c:" + b.dataset.id, () => {
+      const c = D.Inbox.find(x => x.id === b.dataset.id);
+      closePanel();
+      if (c) runOps([["Inbox", Object.assign({}, c, { status: "dismissed" })]], "Card dismissed.");
+    }),
+    copyconn: () => { if (conn) copyText(conn.u, "Copied. Send it to Claude."); },
     setfow: async b => {
       const id = b.dataset.id, week = weekOf(), target = hh(id);
       if (!target) return;
@@ -1072,6 +1419,34 @@
       return;
     }
     const top = panels[panels.length - 1];
+    if (top && top.type === "service") {
+      const x = svcOn(top.date) || newService(top.date);
+      if (t.dataset.sf) {
+        const f = t.dataset.sf, v = t.tagName === "TEXTAREA" ? t.value : t.value.trim();
+        if ((x[f] || "") !== v) save("Services", Object.assign({}, x, { [f]: v }));
+      } else if (t.dataset.pr !== undefined) {
+        const arr = prayersOf(x), i = Number(t.dataset.pr), v = t.value.trim();
+        if (arr[i] !== v) { arr[i] = v; save("Services", Object.assign({}, x, { prayers: JSON.stringify(arr) })); }
+      } else if (t.dataset.creed === "type") {
+        top.ctype = t.value;
+        if (t.value === "Other") { renderPanel(); return; }
+        let c = "";
+        if (t.value === "WSC") { const nx = nextWsc(top.date); c = nx ? `WSC ${nx.from}–${nx.to}` : "WSC 1–2"; }
+        else if (t.value) c = t.value;
+        save("Services", Object.assign({}, x, { creed: c }), { panel: true });
+      } else if (t.dataset.creed === "text") {
+        save("Services", Object.assign({}, x, { creed: t.value.trim() }));
+      } else if (t.dataset.creed) {
+        const from = ($("#pin [data-creed=from]") || {}).value || "", to = ($("#pin [data-creed=to]") || {}).value || from;
+        if (/^\d+$/.test(from) && /^\d+$/.test(to)) save("Services", Object.assign({}, x, { creed: `WSC ${from}${to !== from ? "–" + to : ""}` }));
+      }
+      return;
+    }
+    if (top && top.type === "card" && t.dataset.cardmatch) {
+      top.match = t.value;
+      renderPanel();
+      return;
+    }
     if (top && top.type === "attend") {
       if (t.dataset.attdate) { top.date = t.value; renderPanel(); }
       else if (t.classList.contains("att")) $("#att-count").textContent = `${$$("#pin input.att:checked").length} checked.`;
@@ -1104,6 +1479,12 @@
     }
   });
   document.addEventListener("input", e => {
+    if (e.target.id === "song-q") {
+      const p = panels[panels.length - 1];
+      p.q = e.target.value;
+      const l = $("#songlist");
+      if (l) l.innerHTML = songRows(p);
+    }
     if (e.target.id === "q") {
       search = e.target.value;
       const l = $("#plist");

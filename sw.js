@@ -1,5 +1,5 @@
 /* Shepherding offline shell. Caches the app itself, never your list: that comes from your Sheet. */
-const VERSION = "shep-v6";
+const VERSION = "shep-v7";
 const SHELL = ["./", "index.html", "app.js", "manifest.webmanifest", "olive.png", "cream.png", "favicon.png", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png"];
 
 self.addEventListener("install", e => {

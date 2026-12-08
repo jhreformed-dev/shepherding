@@ -21,7 +21,8 @@ const ONESIGNAL_APP_ID = '48e13bf3-0797-4a4b-8de8-85ce0fc05e47';
 const CONTACT_DAYS = 14;
 const DEFAULT_VISIT_DAYS = 60;
 const CARE_DAYS = 3;
-const API_VERSION = 2;
+const API_VERSION = 3;
+const TREASURY_SHEET_ID = '1di86tyTJ7WemVc_SWw9xb50u5JS6Xc7FX3GaK8TI53E'; // Treasury of Psalms and Hymns song list
 const MORNING_LIST_AT = '07:15'; // Central time
 const ID_RE = /^[A-Za-z0-9_-]{4,40}$/;
 
@@ -32,7 +33,9 @@ const TABLES = {
   Visits: ['id', 'householdId', 'date', 'time', 'minutes', 'status', 'notes', 'eventId', 'reminded'],
   Followups: ['id', 'householdId', 'visitId', 'text', 'due', 'done'],
   Log: ['id', 'householdId', 'date', 'kind', 'note'],
-  Attendance: ['id', 'date', 'householdId']
+  Attendance: ['id', 'date', 'householdId'],
+  Services: ['id', 'date', 'status', 'callToWorship', 'songs', 'law', 'pardon', 'creed', 'ot', 'nt', 'sermonTitle', 'preacher', 'series', 'prayers', 'notes'],
+  Inbox: ['id', 'received', 'first', 'last', 'people', 'phone', 'email', 'address', 'firstTime', 'how', 'prayer', 'wantsVisit', 'matchId', 'status']
 };
 
 /* ---------------- Menu and setup ---------------- */
@@ -43,6 +46,7 @@ function onOpen() {
     .addItem('Connect the app', 'connectApp')
     .addItem('Set OneSignal key', 'setOneSignalKey')
     .addItem('Send test notification', 'sendTestNotification')
+    .addItem('Refresh song list', 'refreshSongs')
     .addToUi();
 }
 
@@ -128,6 +132,15 @@ function doPost(e) {
   let req;
   try { req = JSON.parse((e && e.postData && e.postData.contents) || '{}'); }
   catch (err) { return json_({ ok: false, error: 'Bad request.' }); }
+
+  // The public connect card. It needs no key, and all it can do is add one card to the Inbox.
+  if (req && req.action === 'connectCard') {
+    const plock = LockService.getScriptLock();
+    plock.waitLock(25000);
+    try { return json_(connectCard_(req)); }
+    catch (err) { return json_({ ok: false, error: 'Something went wrong. Please try again.' }); }
+    finally { plock.releaseLock(); }
+  }
   const key = PropertiesService.getScriptProperties().getProperty('API_KEY');
   if (!key || typeof req.key !== 'string' || !safeEqual_(req.key, key)) return json_({ ok: false, error: 'This connection code is not valid.' });
 
@@ -162,6 +175,8 @@ function loadAll_() {
   const cutoff = addDays_(Utilities.formatDate(now, TZ, 'yyyy-MM-dd'), -190);
   out.Attendance = out.Attendance.filter(a => a.date >= cutoff);
   out.weekOf = weekKey_(now);
+  out.Inbox = out.Inbox.filter(c => c.status === 'new').concat(out.Inbox.filter(c => c.status !== 'new').slice(-50));
+  out.Songs = treasurySongs_();
   out.v = API_VERSION;
   out.pushAlias = PropertiesService.getScriptProperties().getProperty('PUSH_ALIAS') || '';
   return out;
@@ -244,6 +259,70 @@ function completeVisit_(req) {
     followups.push(row);
   });
   return { visit, household, followups };
+}
+
+/** A connect card from the public form: checked, matched to a household if it can be, and filed in the Inbox. */
+function connectCard_(req) {
+  if (req.website) return { ok: true }; // a field people never see; only robots fill it
+  const cache = CacheService.getScriptCache();
+  const count = Number(cache.get('cards-this-hour') || 0);
+  if (count >= 20) return { ok: false, error: 'Too many cards right now. Please try again later.' };
+  const cut = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
+  const card = {
+    id: newId_(),
+    received: Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd HH:mm"),
+    first: cut(req.first, 60), last: cut(req.last, 60), people: cut(req.people, 300),
+    phone: cut(req.phone, 30), email: cut(req.email, 100), address: cut(req.address, 200),
+    firstTime: req.firstTime ? 'yes' : '', how: cut(req.how, 200),
+    prayer: String(req.prayer == null ? '' : req.prayer).trim().slice(0, 1500),
+    wantsVisit: req.wantsVisit ? 'yes' : '', matchId: '', status: 'new'
+  };
+  if (!card.first && !card.last) return { ok: false, error: 'Please give your name.' };
+  if (!card.phone && !card.email && !card.address) return { ok: false, error: 'Please give a phone number, email, or address so we can reach you.' };
+  card.matchId = matchHousehold_(card);
+  appendRow_('Inbox', card);
+  cache.put('cards-this-hour', String(count + 1), 3600);
+  sendPush_('New connect card', [card.first, card.last].filter(String).join(' ') + (card.firstTime ? ' (first visit)' : '') + (card.wantsVisit ? '. Asked for a visit.' : '.'), '#today');
+  return { ok: true };
+}
+
+function matchHousehold_(card) {
+  const H = readTable_('Households');
+  const digits = s => String(s || '').replace(/\D/g, '').slice(-10);
+  const ph = digits(card.phone);
+  if (ph.length === 10) {
+    const byPhone = H.filter(h => digits(h.phone) === ph);
+    if (byPhone.length === 1) return byPhone[0].id;
+  }
+  const last = card.last.toLowerCase();
+  const byName = last ? H.filter(h => h.name.toLowerCase() === last) : [];
+  return byName.length === 1 ? byName[0].id : '';
+}
+
+/** The song list from the Treasury of Psalms and Hymns sheet, kept for six hours. */
+function treasurySongs_() {
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get('treasury-songs');
+  if (hit) { try { return JSON.parse(hit); } catch (e) {} }
+  let out = [];
+  try {
+    const vals = SpreadsheetApp.openById(TREASURY_SHEET_ID).getSheets()[0].getDataRange().getDisplayValues();
+    const head = vals[0].map(h => String(h).trim().toLowerCase());
+    const ti = head.indexOf('title'), ni = head.indexOf('number'), ki = head.indexOf('psalm/hymn'), si = head.indexOf('part of service');
+    if (ti >= 0 && ni >= 0) {
+      out = vals.slice(1).filter(r => String(r[ni]).trim() && String(r[ti]).trim()).map(r => ({
+        number: String(r[ni]).trim(), title: String(r[ti]).trim(),
+        kind: ki >= 0 ? String(r[ki]).trim() : '', slot: si >= 0 ? String(r[si]).trim() : ''
+      }));
+    }
+  } catch (e) {}
+  try { cache.put('treasury-songs', JSON.stringify(out), 21600); } catch (e) {}
+  return out;
+}
+
+function refreshSongs() {
+  CacheService.getScriptCache().remove('treasury-songs');
+  ui_('Song list refreshed: ' + treasurySongs_().length + ' songs from the Treasury sheet.');
 }
 
 /** Replaces the attendance for one Sunday with the households checked. */
@@ -443,6 +522,12 @@ function buildDigest_(nowDate) {
   F.filter(f => f.done !== 'yes' && validYmd_(f.due) && dayNum_(f.due) - t > 0 && dayNum_(f.due) - t < 7 && byId[f.householdId])
     .sort((a, b) => a.due.localeCompare(b.due))
     .forEach(f => out.push('Follow up with ' + fam(byId[f.householdId]) + ' by ' + when_(dayNum_(f.due) - t, today) + ': ' + f.text));
+  const sunday = weekKey_(nowDate);
+  const plan = readTable_('Services').filter(s => s.date === sunday)[0];
+  if (!plan) out.push('Sunday’s service isn’t planned yet.');
+  else if (plan.status !== 'ready') out.push('Sunday’s service plan is still a draft.');
+  const waiting = readTable_('Inbox').filter(c => c.status === 'new').length;
+  if (waiting) out.push(waiting + ' connect card' + (waiting === 1 ? '' : 's') + ' waiting for you.');
   const A = readTable_('Attendance');
   const yesterday = addDays_(today, -1);
   if (!A.some(a => a.date === yesterday)) out.push('Take attendance for yesterday.');

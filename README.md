@@ -10,6 +10,8 @@ This repository holds only the app's code. No names, addresses or notes are stor
 - **Visits:** schedule, change, cancel, and mark visits done with notes and follow-ups. A rotation shows who is most overdue.
 - **People:** each household's people, birthdays, anniversary, address, phone, notes, items of note and history.
 - **Areas:** households grouped by town, with trips planned across several stops at once.
+- **Worship:** plan each Lord's Day (Call to Worship, psalm or hymn from the Treasury song list, Law and Pardon, catechism questions in order, readings, sermon, prayer lines). It warns when a song or psalm repeats too soon.
+- **Connect cards:** the form on the church site files each card in an inbox here. Nothing changes in the list until the pastor applies or dismisses it.
 - **Calendar:** each scheduled visit goes on the Church calendar as a private event.
 - **Notifications:** a morning list at 7:15 AM, a weekly report on Mondays, and a reminder about an hour before each visit. These go through OneSignal to the pastor's phone only.
 
